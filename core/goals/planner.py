@@ -54,10 +54,13 @@ class Planner:
         response: PlannerResponse = result.response  # always PlannerResponse per model_cls above
 
         # journal first: a completed goal must be recorded even if the new
-        # goal came from the fallback (spec §7 — milestones are the memory)
-        milestone = None
+        # goal came from the fallback (spec §7 — milestones are the memory).
+        # milestone_note is honored on ANY trigger (e.g. a room change that
+        # completed the goal), not only actor-reported completion.
+        milestone = response.milestone_note
         if completed:
-            milestone = response.milestone_note or previous_goal or "goal completed"
+            milestone = milestone or previous_goal or "goal completed"
+        if milestone:
             self.scratchpad.append_milestone(f"step {step_no}: {milestone}")
 
         goal = response.next_goal.strip() or previous_goal

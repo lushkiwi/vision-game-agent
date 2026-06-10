@@ -27,7 +27,7 @@ RULES FOR "next_goal":
 - If the current goal should stand unchanged, return it verbatim in "next_goal".
 - If the same goal has failed repeatedly, change strategy: a different goal, or a meaningfully different statement of intent.
 
-MILESTONES: when the consultation reason says a goal was completed, record it in "milestone_note" as one short past-tense line. Otherwise use null.
+MILESTONES: when the consultation reason says a goal was completed — or a room/scene change means the Current Goal's end-state is now visibly true — record it in "milestone_note" as one short past-tense line. Otherwise use null.
 
 "step_budget" is your estimate of the actor steps the goal needs (one step ≈ one tile walked or one button press).
 
