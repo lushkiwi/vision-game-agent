@@ -71,6 +71,9 @@ class InputTiming:
     post_delay_ms: int    # settle time after release (menu/text buffering)
 
 
+HOTKEY_HOLD_MS = 80
+HOTKEY_SETTLE_S = 0.5
+
 # Central tunable table (§2.2). FireRed: a d-pad tap under ~100ms turns the
 # player in place; walking one tile needs a ~250ms+ hold. Values tuned
 # empirically during milestone M2.
@@ -129,12 +132,14 @@ def keymap_from_names(names: dict[str, str]) -> dict[GBAButton, str]:
 class BaseInput(ABC):
     """Translate AgentActions into timed key events aimed at the emulator."""
 
-    def __init__(self, settings: Settings, keymap: dict[GBAButton, str]):
+    def __init__(self, settings: Settings, keymap: dict[GBAButton, str],
+                 hotkeys: dict[str, str] | None = None):
         missing = [b.name for b in GBAButton if b not in keymap]
         if missing:
             raise KeymapError(f"keymap is missing buttons: {', '.join(missing)}")
         self.settings = settings
         self.keymap = keymap
+        self.hotkeys = hotkeys or {}
 
     # ------------------------------------------------------------ abstract
 
@@ -146,6 +151,22 @@ class BaseInput(ABC):
     def focus_window(self) -> None:
         """Bring the emulator to the foreground. OS key events go to the
         focused window, so this runs before every action batch (§7)."""
+
+    def press_key(self, key_name: str, hold_ms: int) -> None:
+        """Press a raw keyboard key by name — emulator shortcuts, not GBA
+        buttons. Backends override; the default refuses."""
+        raise NotImplementedError(
+            f"{type(self).__name__} does not support raw key presses")
+
+    def press_hotkey(self, name: str) -> None:
+        """Press a configured [hotkeys] shortcut (savestate/loadstate)."""
+        key = self.hotkeys.get(name)
+        if not key:
+            raise KeymapError(
+                f"no hotkey {name!r} configured in config/keymap.toml [hotkeys]")
+        self.focus_window()
+        self.press_key(key, HOTKEY_HOLD_MS)
+        time.sleep(HOTKEY_SETTLE_S)
 
     # ------------------------------------------------------------ concrete
 

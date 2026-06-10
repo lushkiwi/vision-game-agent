@@ -42,8 +42,8 @@ FOCUS_SETTLE_S = 0.3
 
 
 class QuartzInput(BaseInput):
-    def __init__(self, settings, keymap):
-        super().__init__(settings, keymap)
+    def __init__(self, settings, keymap, hotkeys=None):
+        super().__init__(settings, keymap, hotkeys=hotkeys)
         self._ensure_post_event_permission()
         try:
             self._keycodes: dict[GBAButton, int] = {
@@ -61,6 +61,18 @@ class QuartzInput(BaseInput):
 
     def press(self, button: GBAButton, hold_ms: int) -> None:
         keycode = self._keycodes[button]
+        self._post_key(keycode, down=True)
+        time.sleep(hold_ms / 1000)
+        self._post_key(keycode, down=False)
+
+    def press_key(self, key_name: str, hold_ms: int) -> None:
+        try:
+            keycode = MACOS_VIRTUAL_KEYCODES[key_name.lower()]
+        except KeyError:
+            raise KeymapError(
+                f"hotkey key name {key_name!r} has no macOS virtual key code "
+                "— add it to MACOS_VIRTUAL_KEYCODES or use a supported name"
+            ) from None
         self._post_key(keycode, down=True)
         time.sleep(hold_ms / 1000)
         self._post_key(keycode, down=False)

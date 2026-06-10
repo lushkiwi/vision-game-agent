@@ -7,6 +7,7 @@ core/input modules.
 import pytest
 
 from config import load_keymap
+from config.keymap import load_hotkeys
 from core.input.base import GBAButton, keymap_from_names
 
 
@@ -41,3 +42,15 @@ def test_keymap_file_without_table_is_rejected(tmp_path):
     bad.write_text('title = "not a keymap"\n')
     with pytest.raises(ValueError, match="keymap"):
         load_keymap(bad)
+
+
+class TestHotkeys:
+    def test_shipped_hotkeys_load(self):
+        hotkeys = load_hotkeys()
+        assert hotkeys["savestate"]
+        assert hotkeys["loadstate"]
+
+    def test_missing_table_is_empty(self, tmp_path):
+        path = tmp_path / "keymap.toml"
+        path.write_text('[keymap]\nA = "x"\n')
+        assert load_hotkeys(path) == {}

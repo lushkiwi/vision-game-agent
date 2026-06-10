@@ -14,3 +14,10 @@ LEFT = "left"
 RIGHT = "right"
 L = "a"
 R = "s"
+
+[hotkeys]
+# Emulator-shortcut keys the LOOP presses for checkpointing (spec §5) —
+# the model never sees these. Single keys only (no chords); rebind in
+# mGBA → Settings → Keyboard shortcuts:  Save state 1 → 8, Load state 1 → 7.
+savestate = "8"
+loadstate = "7"

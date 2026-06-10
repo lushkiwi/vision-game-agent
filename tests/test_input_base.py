@@ -133,3 +133,47 @@ def test_execute_rejects_nonpositive_repeat(recorder):
     inp, _ = recorder
     with pytest.raises(ValueError):
         inp.execute(AgentAction.PRESS_A, repeat=0)
+
+
+# -------------------------------------------------------- hotkey press tests
+
+FULL_KEYMAP = {b: "x" for b in GBAButton}
+
+
+class HotkeyRecordingInput(BaseInput):
+    """Test double that records raw key presses and focus calls."""
+
+    def __init__(self, hotkeys=None):
+        super().__init__(Settings(), dict(FULL_KEYMAP), hotkeys=hotkeys)
+        self.pressed_keys: list[tuple] = []
+        self.focused = 0
+
+    def press(self, button: GBAButton, hold_ms: int) -> None:
+        pass
+
+    def focus_window(self) -> None:
+        self.focused += 1
+
+    def press_key(self, key_name: str, hold_ms: int) -> None:
+        self.pressed_keys.append((key_name, hold_ms))
+
+
+class TestHotkeyPress:
+    def test_press_hotkey_focuses_then_presses(self):
+        inp = HotkeyRecordingInput(hotkeys={"savestate": "8"})
+        inp.press_hotkey("savestate")
+        assert inp.focused == 1
+        assert inp.pressed_keys == [("8", 80)]
+
+    def test_unconfigured_hotkey_raises(self):
+        inp = HotkeyRecordingInput(hotkeys={})
+        with pytest.raises(KeymapError):
+            inp.press_hotkey("savestate")
+
+    def test_press_key_default_not_implemented(self):
+        class NoRawKeys(BaseInput):
+            def press(self, button, hold_ms): pass
+            def focus_window(self): pass
+
+        with pytest.raises(NotImplementedError):
+            NoRawKeys(Settings(), dict(FULL_KEYMAP)).press_key("8", 80)

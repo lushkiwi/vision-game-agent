@@ -7,7 +7,7 @@ config/keymap.toml here — backends receive it pre-validated.
 
 import sys
 
-from config import Settings, load_keymap, load_settings
+from config import Settings, load_hotkeys, load_keymap, load_settings
 
 from .base import (
     ACTION_BUTTON,
@@ -34,9 +34,10 @@ __all__ = [
 def create_input(settings: Settings | None = None) -> BaseInput:
     settings = settings or load_settings()
     keymap = keymap_from_names(load_keymap())
+    hotkeys = load_hotkeys()
     if sys.platform == "darwin":
         from .macos import QuartzInput
-        return QuartzInput(settings, keymap)
+        return QuartzInput(settings, keymap, hotkeys)
     if sys.platform == "win32":
         raise UnsupportedPlatformError(
             "Windows SendInput/scancode backend is planned but not yet "
