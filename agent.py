@@ -20,21 +20,48 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from config import Settings, load_settings
-from core.capture import create_capture, detect_text_box, detect_ui_overlay, frame_change_ratio
+from core.capture import (create_capture, detect_text_box, detect_ui_overlay,
+                          estimate_scroll, frame_change_ratio)
 from core.goals import GoalLifecycle, Planner, PlanTrigger
 from core.runner import CheckpointManager, FrozenFrameWatchdog, restore, supervised_run
-from core.input import create_input
+from core.input import AgentAction, create_input
 from core.llm import ChatResult, LLMClient, LLMConfig, chat_with_retry, fallback_response
 from core.llm.parse import MAX_ATTEMPTS
-from core.memory import Scratchpad
+from core.memory import Scratchpad, WorldTracker
 from core.prompt import build_prompt
 
 OBSERVATION_NOTE_CHARS = 100  # observation excerpt kept in the step ring buffer
 
-# M2 empirics (live-calibrated): turn-in-place ≈ 0.3% of viewport pixels,
-# one-tile step with camera scroll ≈ 30-44%.
-BLOCKED_RATIO = 0.015     # below this after a MOVE_*: the player did not move
-TILE_STEP_RATIO = 0.15    # above this: at least one real tile was walked
+# Movement feedback is scroll-based (core/capture/scroll.py): the alignment
+# search reports exact tile displacement; frame_change_ratio remains only as
+# the frozen-frame watchdog's signal and a trace field.
+
+_MOVE_DELTAS = {
+    AgentAction.MOVE_RIGHT: (1, 0), AgentAction.MOVE_LEFT: (-1, 0),
+    AgentAction.MOVE_UP: (0, -1), AgentAction.MOVE_DOWN: (0, 1),
+}
+
+
+def _single_move_direction(actions) -> tuple[int, int] | None:
+    """The one direction a batch walks, or None for mixed/non-MOVE batches —
+    wall inference is only safe when every command pushed the same way."""
+    deltas = {_MOVE_DELTAS.get(c.action) for c in actions}
+    if len(deltas) == 1 and None not in deltas:
+        return deltas.pop()
+    return None
+
+
+def _displacement_text(scroll) -> str:
+    parts = []
+    if scroll.dx_tiles:
+        n = abs(scroll.dx_tiles)
+        parts.append(f"{n} tile{'s' if n > 1 else ''} "
+                     f"{'RIGHT' if scroll.dx_tiles > 0 else 'LEFT'}")
+    if scroll.dy_tiles:
+        n = abs(scroll.dy_tiles)
+        parts.append(f"{n} tile{'s' if n > 1 else ''} "
+                     f"{'DOWN' if scroll.dy_tiles > 0 else 'UP'}")
+    return " and ".join(parts)
 
 SCREEN_CHECK_LINE = (
     "SCREEN CHECK: no dialogue box and no menu is open on this screen. "
@@ -123,7 +150,9 @@ class Agent:
         self._trace_path = self.run_dir / "trace.jsonl"
         self._last_viewport = None     # previous step's 240x160 frame
         self._last_summary = None      # previous step's executed actions
+        self._last_actions = []        # previous step's ActionCommands
         self._last_box_open = False    # dialogue box state last step
+        self.world = WorldTracker()    # dead-reckoned per-room map
         self._frozen = FrozenFrameWatchdog()   # §6 watchdog 3
         if session_header is not None:
             self._write_trace(
@@ -169,6 +198,20 @@ class Agent:
             )
         self._frozen.observe(frame_change, box_open=box_open, ui_open=ui_open)
 
+        # tile-accurate proprioception: align prev/current viewports. Skipped
+        # when any UI was up on either frame — boxes corrupt the alignment and
+        # movement is locked under them anyway.
+        scroll = None
+        room_changed = False
+        if (self._last_viewport is not None and not box_open and not ui_open
+                and not self._last_box_open):
+            scroll = estimate_scroll(self._last_viewport, viewport)
+            if not scroll.matched:
+                self.world.enter_new_room()
+                room_changed = True
+            else:
+                self._apply_movement(scroll)
+
         if box_open:
             feedback = (
                 "A DIALOGUE/TEXT BOX IS OPEN at the bottom of the screen — "
@@ -182,27 +225,41 @@ class Agent:
                 "d-pad; PRESS_A selects, PRESS_B backs out. Movement is locked "
                 "while it is up."
             )
-        elif frame_change is not None:
-            if self._last_box_open:
+        elif frame_change is not None and self._last_box_open:
+            feedback = (
+                "The dialogue box closed. The screen change since last turn "
+                "reflects the box closing, not movement — re-assess the "
+                "frame fresh."
+            )
+        elif room_changed:
+            feedback = (
+                "THE SCENE CHANGED COMPLETELY since your last actions — you "
+                "entered a new area (a warp, doorway, battle, or cutscene). "
+                "Your map memory was reset; re-orient from this frame."
+            )
+        elif scroll is not None:
+            walked = abs(scroll.dx_tiles) + abs(scroll.dy_tiles)
+            if walked:
                 feedback = (
-                    "The dialogue box closed. The screen change since last turn "
-                    "reflects the box closing, not movement — re-assess the "
-                    "frame fresh."
+                    f"Your previous actions ({self._last_summary}) moved you "
+                    f"{_displacement_text(scroll)}."
                 )
-            elif frame_change < BLOCKED_RATIO and "MOVE" in self._last_summary:
+            elif self._last_summary and "MOVE" in self._last_summary:
                 feedback = (
-                    f"Your previous actions ({self._last_summary}) changed only "
-                    f"{frame_change:.1%} of the screen — you did NOT move; a wall, "
-                    "furniture, or NPC is blocking that direction. Do NOT repeat "
-                    "them; choose a different direction or interact instead."
+                    f"Your previous actions ({self._last_summary}) did NOT "
+                    "move you — a wall, furniture, or NPC is blocking that "
+                    "direction. Do NOT repeat them; choose a different "
+                    "direction or interact instead."
                 )
-            else:
-                feedback = (
-                    f"Your previous actions ({self._last_summary}) changed "
-                    f"{frame_change:.1%} of the screen"
-                    + (" — you moved successfully."
-                       if frame_change >= TILE_STEP_RATIO else ".")
-                )
+
+        if room_changed:
+            self.scratchpad.append_milestone(
+                f"step {step_no}: entered a new area (room {self.world.room_no})")
+            self._write_trace({
+                "type": "world_event", "event": "room_change",
+                "room_no": self.world.room_no, "step": step_no,
+                "ts": self._now_iso(),
+            })
 
         # Perception-anchoring: when neither box nor UI is open, assert absence
         # to override the model's imagination. Rendered outside the MOVEMENT
@@ -214,6 +271,8 @@ class Agent:
             grid, self.scratchpad.read(),
             feedback=feedback, game_knowledge=self.game_knowledge,
             screen_check=screen_check,
+            map_memory=(self.world.render_screen_map()
+                        if self.settings.map_memory else None),
         )
         started = time.monotonic()
         try:
@@ -246,6 +305,7 @@ class Agent:
         )
         self._last_viewport = viewport
         self._last_summary = summary
+        self._last_actions = result.response.actions
         self._last_box_open = box_open
 
         record = {
@@ -263,6 +323,11 @@ class Agent:
             "latency_ms": latency_ms,
             "scratchpad_update": result.response.scratchpad_update,
             "frame_change_from_prev": frame_change,
+            "scroll": None if scroll is None else {
+                "dx_tiles": scroll.dx_tiles, "dy_tiles": scroll.dy_tiles,
+                "residual": scroll.residual, "matched": scroll.matched,
+            },
+            "room_no": self.world.room_no,
             "text_box_open": box_open,
             "ui_overlay_open": ui_open,
             "goal_status": result.response.goal_status,
@@ -278,6 +343,8 @@ class Agent:
         trigger = None
         if self.lifecycle is not None and self.planner is not None:
             trigger = self.lifecycle.after_step(result.response.goal_status)
+            if trigger is None and room_changed:
+                trigger = self.lifecycle.note_world_event()
             if trigger is not None:
                 await self._run_planner(trigger, grid, step_no)
         if self.checkpoints is not None:
@@ -287,6 +354,23 @@ class Agent:
                 step_no, milestone=trigger is PlanTrigger.GOAL_COMPLETE)
 
         return result
+
+    def _apply_movement(self, scroll) -> None:
+        """Fold a matched scroll estimate into the world map: advance the
+        dead-reckoned position, and infer a wall when a single-direction MOVE
+        batch came up short (the actions said N tiles, the pixels said
+        fewer)."""
+        if scroll.dx_tiles or scroll.dy_tiles:
+            self.world.advance(scroll.dx_tiles, scroll.dy_tiles)
+        direction = _single_move_direction(self._last_actions)
+        if direction is None:
+            return
+        expected = sum(c.repeat for c in self._last_actions)
+        walked = abs(scroll.dx_tiles) + abs(scroll.dy_tiles)
+        along_axis = (scroll.dx_tiles * direction[0] >= 0
+                      and scroll.dy_tiles * direction[1] >= 0)
+        if walked < expected and along_axis:
+            self.world.mark_wall(*direction)
 
     async def _run_planner(self, trigger: PlanTrigger, frame, step_no: int) -> None:
         """One planning event: consult, apply, journal, trace (spec §2.1)."""
