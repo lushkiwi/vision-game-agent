@@ -11,9 +11,10 @@ from .lifecycle import (
     clamp_budget,
 )
 from .planner import PlanOutcome, Planner
+from .report import format_summary, summarize_trace
 
 __all__ = [
     "BUDGET_DEFAULT", "BUDGET_MAX", "BUDGET_MIN", "MIN_GOAL_STEPS",
-    "STALL_FAILURES", "GoalLifecycle", "PlanOutcome", "Planner",
-    "PlanTrigger", "clamp_budget",
+    "STALL_FAILURES", "format_summary", "GoalLifecycle", "PlanOutcome",
+    "Planner", "PlanTrigger", "clamp_budget", "summarize_trace",
 ]

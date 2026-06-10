@@ -15,6 +15,7 @@ from core.goals import (
     Planner,
     PlanTrigger,
     clamp_budget,
+    summarize_trace,
 )
 from core.memory import Scratchpad
 
@@ -200,3 +201,55 @@ class TestPlanner:
         assert outcome.goal == ""
         assert outcome.goal_changed is False
         assert pad.current_goal() == ""
+
+
+# ---------------------------------------------------------------------------
+# summarize_trace tests (spec §8)
+# ---------------------------------------------------------------------------
+
+
+def write_trace(tmp_path, records):
+    path = tmp_path / "trace.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in records) + "\n")
+    return path
+
+
+def planner_rec(step, trigger, goal, milestone=None):
+    return {"type": "planner", "step": step, "trigger": trigger,
+            "goal": goal, "goal_changed": True, "budget": 40,
+            "milestone_note": milestone}
+
+
+def step_rec(step):
+    return {"type": "step", "step": step, "goal_status": "in_progress"}
+
+
+class TestSummarizeTrace:
+    def test_goal_spans_and_outcomes(self, tmp_path):
+        path = write_trace(tmp_path, [
+            planner_rec(0, "cold_open", "Leave the room"),
+            *[step_rec(i) for i in range(1, 9)],
+            planner_rec(8, "goal_complete", "Leave the house",
+                        milestone="Left the room"),
+            *[step_rec(i) for i in range(9, 49)],
+            planner_rec(48, "budget_exhausted", "Find the exit"),
+            *[step_rec(i) for i in range(49, 52)],
+        ])
+        summary = summarize_trace(path)
+        assert summary["total_steps"] == 51
+        assert summary["planner_calls"] == 3
+        assert summary["goals_attempted"] == 3
+        assert summary["goals_completed"] == 1
+        assert summary["goals_abandoned"] == 1
+        spans = summary["spans"]
+        assert spans[0] == {"goal": "Leave the room", "start_step": 0,
+                            "end_step": 8, "steps": 8, "outcome": "completed"}
+        assert spans[1]["outcome"] == "abandoned"
+        assert spans[2]["outcome"] == "in_progress"
+        assert summary["milestones"] == [{"step": 8, "note": "Left the room"}]
+
+    def test_legacy_trace_without_planner_records(self, tmp_path):
+        path = write_trace(tmp_path, [step_rec(1), step_rec(2)])
+        summary = summarize_trace(path)
+        assert summary["total_steps"] == 2
+        assert summary["goals_attempted"] == 0
