@@ -6,7 +6,7 @@ Pipeline, each stage a named, independently testable function:
       → strip_markdown_fences()        # remove ```json … ``` wrappers
       → extract_first_json_object()    # balanced-brace scan, tolerates prose
       → json.loads()
-      → AgentResponse.model_validate() # types, enums, repeat bounds
+      → model_cls.model_validate()     # types, enums, repeat bounds (defaults to AgentResponse)
 
 Failures at any stage raise ParseError carrying the exact error text, which
 the retry loop feeds back to the model as a corrective user turn — quoting
@@ -34,13 +34,14 @@ _CORRECTIVE_TEMPLATE = (
     "no markdown, no commentary: {schema}"
 )
 
+
 @lru_cache(maxsize=8)
 def _schema_json(model_cls: type[BaseModel]) -> str:
     return json.dumps(model_cls.model_json_schema())
 
 
 class ParseError(ValueError):
-    """Model output could not be turned into a valid AgentResponse."""
+    """Model output could not be parsed or validated against the target schema."""
 
 
 def strip_markdown_fences(text: str) -> str:
