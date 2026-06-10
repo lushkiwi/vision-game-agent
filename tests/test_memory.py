@@ -18,7 +18,7 @@ class TestSkeleton:
         text = make(tmp_path).read()
         assert "# Agent Scratchpad" in text
         for header in ("## Current Goal", "## Sub-goal Stack",
-                       "## Notes", "## Recent Steps"):
+                       "## Milestones", "## Notes", "## Recent Steps"):
             assert header in text
 
     def test_file_created_on_disk(self, tmp_path):
@@ -169,6 +169,18 @@ class TestPlannerOwnedSections:
         assert pad.current_goal() == ""
         pad.set_goal("Leave the bedroom")
         assert pad.current_goal() == "Leave the bedroom"
+
+    def test_current_goal_preserves_trailing_hyphen(self, tmp_path):
+        pad = make(tmp_path)
+        pad.set_goal("Catch a level 5- Pokémon")
+        assert pad.current_goal() == "Catch a level 5- Pokémon"
+
+    def test_set_subgoals_idempotent_with_bullets(self, tmp_path):
+        pad = make(tmp_path)
+        pad.set_subgoals(["- already bulleted", "clean"])
+        text = pad.read()
+        assert "- already bulleted" in text
+        assert "- - already bulleted" not in text
 
     def test_milestones_survive_reload(self, tmp_path):
         pad = make(tmp_path)

@@ -80,9 +80,10 @@ class Scratchpad:
         if patch is None or not patch.strip():
             return []
         dropped: list[str] = []
-        if _HEADER_RE.search(patch):
+        match = _HEADER_RE.search(patch)
+        if match:
             sections = _split_sections(patch)
-            preamble = patch[: _HEADER_RE.search(patch).start()].strip()
+            preamble = patch[: match.start()].strip()
             if preamble:
                 self._append_note(preamble)
             for name, lines in sections.items():
@@ -109,7 +110,9 @@ class Scratchpad:
 
     def set_subgoals(self, subgoals: list[str]) -> None:
         """Planner-owned: replace the sub-goal stack (nearest first)."""
-        self._sections[SUBGOAL_STACK] = [f"- {' '.join(s.split())}" for s in subgoals]
+        self._sections[SUBGOAL_STACK] = [
+            f"- {' '.join(s.removeprefix('- ').split())}" for s in subgoals
+        ]
         self._save()
 
     def append_milestone(self, note: str) -> None:
@@ -119,7 +122,9 @@ class Scratchpad:
         self._save()
 
     def current_goal(self) -> str:
-        return " ".join(ln.strip("- ").strip() for ln in self._sections[CURRENT_GOAL]).strip()
+        """The Current Goal as one plain line ("" when unset)."""
+        lines = [ln.removeprefix("- ").rstrip() for ln in self._sections[CURRENT_GOAL]]
+        return " ".join(lines).strip()
 
     # ------------------------------------------------------------ internals
 
