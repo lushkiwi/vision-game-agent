@@ -184,9 +184,39 @@
   feedback on every PRESS_A. The goal text naming a story entity (Oak) collapsed the 12B's perception
   into its priors — the phrasing lint blocks coordinates/directions but not entities. Sessions 1-6
   taught "goal phrasing leaks into behavior"; session 7 teaches "goal ENTITIES leak into PERCEPTION."
-- [ ] Next: perception-anchoring (actor describes the frame before reading the goal? entity-free goal
+- [x] Next: perception-anchoring (actor describes the frame before reading the goal? entity-free goal
       phrasing? Verifier from spec Approach C?), then the first overnight run (`--max-wallclock 8`,
-      needs `AGENT_ROM_PATH` in .env)
+      needs `AGENT_ROM_PATH` in .env) → **shipped in Milestone 10**
+
+### Milestone 10 — Perception anchoring: the hallucination fix (2026-06-10)
+- [x] Three-layer anti-hallucination stack, A/B-tested against session 7's exact conditions
+      (same save, no `--goal`, 30 steps) — **239 tests green**:
+      1. `detect_ui_overlay()` (white-fraction ≥10% at luma ≥220; calibrated on real session frames:
+         no-UI 3.2-6.3%, dialogue 22-25%) + **SCREEN CHECK feedback assertion** — when nothing is
+         detected the prompt states "no dialogue box and no menu is open … it is NOT real" (the
+         detect_text_box override pattern, applied to absence)
+      2. OBSERVATION DISCIPLINE in the actor prompt: describe from the image alone; goal entities
+         FORBIDDEN in observation unless visibly on screen; SCREEN CHECK is ground truth
+      3. Entity-light goal rule in the planner prompt: no character/place names in `next_goal`
+         (names stay in `situation_summary`)
+- [x] **Session 8 A/B (`runs/agent_20260610_001833`):** planner emitted the entity-free goal
+      "A starter Pokémon is in your party"; ZERO hallucinated menus/dialogues in 30 steps (vs 15
+      straight steps of fabricated starter menu in session 7); by step 27 the actor wrote "an NPC
+      in a white coat" instead of inventing identities. Remaining failure: scene misclassification
+      ("laboratory interior"; the white BED read as a white-coated scientist) — a vision limit,
+      not goal leakage.
+- [x] **4x upscale fixes scene classification (session 8 probe → default).** At 3x the 12B read the
+      bedroom as a lab; at `AGENT_UPSCALE_FACTOR=4` (960x640 to the encoder) it produced accurate
+      generic reads ("interior of a small building, wooden floor") at unchanged ~6-8s latency.
+      `upscale_factor` default changed 3 → 4.
+- [x] **Session 9 (`runs/agent_20260610_002616`, 4x + full stack): best autonomous navigation yet.**
+      Accurate observations all 30 steps, real dialogues only, SCREEN CHECK echoed back ("No
+      dialogue or menu is open"), and from step 14 it tracked "a door at J3" (the actual stairwell)
+      and navigated to **one tile from the staircase warp** — with mechanics-only knowledge, no
+      routes. Sessions 1-5 failed this WITH route hints; session 6 needed a hand-authored route.
+      Goal still incomplete in 30 steps (warp-entry sidestep remains the gap, as in sessions 1-6).
+- [ ] Next: longer-budget run to see if it takes the stairs + leaves the house; 26B-A4B model A/B
+      (better tile-level grounding?); first overnight run (`--max-wallclock 8`, AGENT_ROM_PATH in .env)
 
 ## Phase 4 — Other Platforms (not started)
 - [ ] Windows backends (dxcam / pydirectinput)
