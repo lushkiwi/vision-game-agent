@@ -283,7 +283,26 @@ TDD-first per `docs/superpowers/plans/2026-06-10-benchmark-hardening.md`; **336 
 - Behavior change pinned in tests: planner `milestone_note` is now journaled even when the trigger
   was not goal-complete (`test_milestone_note_journaled_even_when_not_completed` replaces
   `test_not_completed_writes_no_milestone`).
-- [ ] Next: first Tier-1 session (MAP MEMORY live) on the longer budget; battle/naming-screen frame
+- [x] **LIVE VALIDATION (2026-06-10, sessions 10-11 + deterministic probes) — 340 tests green:**
+      - Boot-from-CLI + savestate round trip + `relaunch_emulator()` recovery path all verified live
+        (mGBA died mid-session once; relaunch respawned it and loaded slot 1 cleanly).
+      - Checkpoint `.ss1` mtime verification confirmed against the real mGBA savestate
+        (`AGENT_ROM_PATH`/`AGENT_SAVESTATE_PATH`/`AGENT_EMULATOR_CMD` now pinned in `.env`).
+      - Session 10 (15 steps): header ✓, scroll telemetry ✓, ROOM_CHANGED planner consult fired ✓,
+        score_run gave 3 mechanical points — **but the two "room transitions" were FALSE: the
+        capture caught the camera 13px mid-scroll** (a 280ms hold can start a second step the
+        120ms settle didn't cover), which no tile-quantized alignment explains. Bonus find: the
+        agent located the bedroom PC and withdrew the Potion via real menus (box/ui flags all real).
+      - **Fix (TDD, pinned on per-pixel-noise worlds):** coarse miss now falls through to a full
+        pixel-resolution refinement that snaps in-flight offsets to the tile being entered
+        (~0.9s, only on coarse-miss steps); MOVE settle 120→300ms so a step begun at key-release
+        completes before capture. Replaying session 10's frames through the fix: steps 5→6/6→7
+        recover (0,±1) at 1% residual.
+      - Deterministic d-pad probe after the fix: 5/5 batches matched at 1-2% residual, zero false
+        scene changes, world map renders the walked row correctly. Real finding: **MOVE_X x2
+        sometimes walks 3 tiles** (held-key buffering) — the estimator reports the truth, which is
+        the design; per-repeat hold tuning is a future nicety.
+- [ ] Next: first long-budget Tier-1 session (MAP MEMORY live); battle/naming-screen frame
       calibration via `calibrate_detectors.py` before the first overnight run.
 
 ## Phase 4 — Other Platforms (baselines stubbed — Milestone 11)
