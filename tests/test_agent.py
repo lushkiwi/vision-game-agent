@@ -358,9 +358,11 @@ class TestScrollIntegration:
             asyncio.run(agent.step(n))
         second_user = client.seen_messages[1][-1]["content"]
         fourth_user = client.seen_messages[3][-1]["content"]
-        assert "ALREADY examined" not in second_user      # first look is fine
+        # "on this exact spot" appears only in the repeat assertion, never in
+        # the always-present MAP MEMORY legend
+        assert "on this exact spot" not in second_user    # first look is fine
         assert "DIALOGUE/TEXT BOX IS OPEN" in fourth_user
-        assert "ALREADY examined" in fourth_user          # the repeat is not
+        assert "on this exact spot" in fourth_user        # the repeat is not
         assert agent.world.examined == {(0, -1)}
         assert agent.lifecycle.interaction_streak == 1
         rendered = agent.world.render_screen_map()
