@@ -21,8 +21,10 @@ from .base import (
     UnsupportedPlatformError,
     WindowGeometry,
     WindowNotFoundError,
+    VOID_FADE_MAX_CELLS,
     detect_text_box,
     detect_ui_overlay,
+    detect_void_cells,
     frame_change_ratio,
 )
 from .scroll import ScrollEstimate, estimate_scroll
@@ -32,8 +34,10 @@ __all__ = [
     "BaseCapture", "CaptureError", "CaptureGeometryError",
     "CapturePermissionError", "UnsupportedPlatformError",
     "WindowGeometry", "WindowNotFoundError", "create_capture",
+    "VOID_FADE_MAX_CELLS",
     "detect_text_box",
     "detect_ui_overlay",
+    "detect_void_cells",
     "frame_change_ratio",
     "ScrollEstimate",
     "estimate_scroll",

@@ -324,6 +324,27 @@ class TestScrollIntegration:
         assert [r["trigger"] for r in planner_records] == ["movement_stuck"]
         assert "without moving" in agent.planner.contexts[0]
 
+    def test_void_band_premarks_walls_in_map(self, tmp_path):
+        # session 13: the agent ground into corners next to out-of-bounds
+        # void — black tiles are mechanically detectable and must appear in
+        # MAP MEMORY as walls BEFORE the agent ever bumps them
+        frame = window(patterned_world(), 5, 5).copy()
+        frame.paste(Image.new("RGB", (32, 160), (0, 0, 0)), (0, 0))
+        agent, _ = self.make_sequence_agent(tmp_path, [frame])
+        asyncio.run(agent.step(1))
+        assert (-7, -4) in agent.world.walls      # screen A1
+        assert (-6, 1) in agent.world.walls       # screen B6
+        rendered = agent.world.render_screen_map()
+        assert rendered.splitlines()[1][3:5] == "##"
+
+    def test_fade_frame_does_not_poison_map(self, tmp_path):
+        # a battle/warp fade is mostly black — marking it would wall off
+        # the whole map
+        black = Image.new("RGB", (240, 160), (0, 0, 0))
+        agent, _ = self.make_sequence_agent(tmp_path, [black])
+        asyncio.run(agent.step(1))
+        assert agent.world.walls == set()
+
     def test_room_change_consults_planner_after_hysteresis(self, tmp_path):
         from core.goals import PlanOutcome
         from core.llm import ChatResult

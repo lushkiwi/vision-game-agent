@@ -35,6 +35,14 @@ class TestTracking:
         t.mark_wall(1, 0)
         assert (3, 0) in t.walls
 
+    def test_mark_screen_walls_converts_screen_cells(self):
+        # screen cell (col,row) 0-indexed; player pinned at (7,4) = H5
+        t = WorldTracker()
+        t.advance(2, 0)
+        t.mark_screen_walls({(0, 0), (7, 5)})     # A1 and H6 on screen
+        assert (-5, -4) in t.walls                # A1 → (2+0-7, 0+0-4)
+        assert (2, 1) in t.walls                  # H6 → (2+7-7, 0+5-4)
+
     def test_enter_new_room_resets_map(self):
         t = WorldTracker()
         t.advance(2, 0)

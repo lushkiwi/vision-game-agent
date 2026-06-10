@@ -295,6 +295,79 @@ class TestSupervisedRun:
         assert agent.steps_run == [1]
 
 
+class ProbeCapture:
+    """Probe-time capture: plays a scripted sequence of viewports."""
+
+    def __init__(self, frames):
+        self.frames = list(frames)
+        self.calls = 0
+
+    def find_window(self, title_pattern="mGBA"):
+        pass
+
+    def capture_frame(self):
+        return None
+
+    def crop_to_viewport(self, frame):
+        self.calls += 1
+        return self.frames[min(self.calls, len(self.frames)) - 1]
+
+
+class ProbeInput(HotkeyInput):
+    def __init__(self):
+        super().__init__()
+        self.executed = []
+
+    def execute(self, action, repeat=1):
+        self.executed.append(action)
+
+
+class TestFalseHangProbe:
+    """Session 13: a no-op agent in a still room produces pixel-identical
+    frames — indistinguishable from a hang without poking the game."""
+
+    @staticmethod
+    def make_probe_agent(frames, script):
+        from config import Settings
+        agent = ScriptedAgent(script)
+        agent.settings = Settings()
+        agent.capture = ProbeCapture(frames)
+        agent.input = ProbeInput()
+        return agent
+
+    def test_responsive_game_skips_relaunch(self, monkeypatch):
+        import core.runner.supervisor as sup
+        from core.input import AgentAction
+        from PIL import Image
+        relaunches = []
+        monkeypatch.setattr(sup, "relaunch_emulator",
+                            lambda *a, **kw: relaunches.append(1))
+        still = Image.new("RGB", (240, 160), (80, 120, 80))
+        menu = still.copy()
+        menu.paste(Image.new("RGB", (120, 100), (248, 248, 248)), (60, 30))
+        agent = self.make_probe_agent(
+            [still, menu], [EmulatorFrozenError("static"), "ok"])
+        asyncio.run(supervised_run(agent, None, max_steps=1))
+        assert relaunches == []
+        assert agent.steps_run == [1]
+        # START to open the pause menu, START again to close it
+        assert agent.input.executed == [AgentAction.PRESS_START,
+                                        AgentAction.PRESS_START]
+
+    def test_unresponsive_game_still_relaunches(self, monkeypatch):
+        import core.runner.supervisor as sup
+        from PIL import Image
+        relaunches = []
+        monkeypatch.setattr(sup, "relaunch_emulator",
+                            lambda *a, **kw: relaunches.append(1))
+        still = Image.new("RGB", (240, 160), (80, 120, 80))
+        agent = self.make_probe_agent(
+            [still, still], [EmulatorFrozenError("static"), "ok"])
+        asyncio.run(supervised_run(agent, None, max_steps=1))
+        assert relaunches == [1]
+        assert agent.steps_run == [1]
+
+
 class TestExponentialBackoff:
     """§6 backoff simulator: 30s doubling to a 600s ceiling — sleeps recorded,
     never slept."""

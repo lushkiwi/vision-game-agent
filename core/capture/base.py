@@ -130,6 +130,32 @@ def detect_ui_overlay(viewport: Image.Image) -> bool:
     return _has_white_block(_white_cell_grid(viewport))
 
 
+# Out-of-bounds void: the pure-black region beyond room walls. A cell is
+# void when ≥95% of its pixels are near-black. A mostly-void frame is a
+# fade/battle transition, not room geometry — callers must skip those
+# (marking them would wall off the entire map).
+VOID_LUMA = 16
+VOID_CELL_FRACTION = 0.95
+VOID_FADE_MAX_CELLS = 90    # >60% of the 150 cells = a fade, not room void
+
+
+def detect_void_cells(viewport: Image.Image) -> set[tuple[int, int]]:
+    """Screen-grid cells (col, row), 0-indexed, that are out-of-bounds black
+    void on a 240x160 viewport. The prompt already SAYS void is impassable
+    (game_knowledge.md) and the model walks at it anyway — sessions 12-13;
+    this detector exists so the world map can assert it mechanically."""
+    gray = viewport.convert("L")
+    cells = set()
+    for row in range(GRID_ROWS):
+        for col in range(GRID_COLS):
+            cell = gray.crop((col * TILE_PX, row * TILE_PX,
+                              (col + 1) * TILE_PX, (row + 1) * TILE_PX))
+            dark = sum(cell.histogram()[:VOID_LUMA])
+            if dark / (TILE_PX * TILE_PX) >= VOID_CELL_FRACTION:
+                cells.add((col, row))
+    return cells
+
+
 def detect_text_box(viewport: Image.Image) -> bool:
     """Is a dialogue/message box open at the bottom of a 240x160 viewport?
 

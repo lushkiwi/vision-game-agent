@@ -50,6 +50,14 @@ class WorldTracker:
         """Record the adjacent tile in direction (dx, dy) as impassable."""
         self.walls.add((self.x + dx, self.y + dy))
 
+    def mark_screen_walls(self, screen_cells: set[tuple[int, int]]) -> None:
+        """Pre-mark screen-grid (col, row) cells as impassable — mechanically
+        detected out-of-bounds void from the capture layer, so the map shows
+        the room's black border as walls before the agent ever bumps it."""
+        for col, row in screen_cells:
+            self.walls.add((self.x + col - PLAYER_SCREEN_COL,
+                            self.y + row - PLAYER_SCREEN_ROW))
+
     def enter_new_room(self) -> int:
         """Scene transition: archive nothing, start a fresh map. Returns the
         new room number (rooms are counted, not recognized)."""

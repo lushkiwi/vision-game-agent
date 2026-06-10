@@ -20,8 +20,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from config import Settings, load_settings
-from core.capture import (create_capture, detect_text_box, detect_ui_overlay,
-                          estimate_scroll, frame_change_ratio)
+from core.capture import (VOID_FADE_MAX_CELLS, create_capture, detect_text_box,
+                          detect_ui_overlay, detect_void_cells, estimate_scroll,
+                          frame_change_ratio)
 from core.goals import GoalLifecycle, Planner, PlanTrigger
 from core.runner import CheckpointManager, FrozenFrameWatchdog, restore, supervised_run
 from core.input import AgentAction, create_input
@@ -220,6 +221,15 @@ class Agent:
                                   for c in self._last_actions),
                     moved=room_changed or bool(scroll.dx_tiles or scroll.dy_tiles),
                 )
+
+        # Void pre-marking (mechanical, not prompt — the prompt rule about
+        # black areas exists and the model ignores it): out-of-bounds tiles
+        # become MAP MEMORY walls before the agent ever bumps them. Mostly-
+        # black frames are fades/transitions, not geometry — skipped.
+        if not box_open and not ui_open:
+            void_cells = detect_void_cells(viewport)
+            if void_cells and len(void_cells) <= VOID_FADE_MAX_CELLS:
+                self.world.mark_screen_walls(void_cells)
 
         if box_open:
             feedback = (

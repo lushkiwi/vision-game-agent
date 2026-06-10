@@ -11,18 +11,22 @@ import shlex
 import subprocess
 import time
 
-from core.capture import WindowNotFoundError
-from core.input import InputError
+from core.capture import WindowNotFoundError, frame_change_ratio
+from core.input import AgentAction, InputError
 from core.llm import LLMError
 
 BACKOFF_INITIAL_S = 30.0
 BACKOFF_MAX_S = 600.0
 BOOT_WAIT_S = 14.0          # mGBA launch → ROM running (live-calibrated)
 
-# spec §6 watchdog 3: 10 consecutive <0.1% diffs with no dialogue box open
-# means the emulator is presumed hung (a live game always animates a little).
+# spec §6 watchdog 3: 10 consecutive <0.1% diffs with no dialogue box open is
+# a PRESUMED hang. It is only a presumption: a still room has no ambient
+# animation, so an agent looping no-ops (FACE-in-place, fruitless A) produces
+# pixel-identical frames too (session 13: two false relaunches). The START
+# probe below settles which it is before anything drastic happens.
 FROZEN_RATIO = 0.001
 FROZEN_STEPS = 10
+PROBE_ALIVE_RATIO = 0.01    # START opens the pause menu ≈ 20%+ of the frame
 
 
 class EmulatorFrozenError(RuntimeError):
@@ -57,6 +61,21 @@ class FrozenFrameWatchdog:
                 f"{self.limit} consecutive frames changed "
                 f"<{self.threshold:.1%} with no dialogue box open"
             )
+
+
+def emulator_alive_probe(agent) -> bool:
+    """Distinguish a hung emulator from an idle game: press START — a live
+    game opens the pause menu (a large visible change); press START again to
+    close it. Runs only when the frozen-frame watchdog has already fired, so
+    no dialogue box is open and START is safe."""
+    capture, inp = agent.capture, agent.input
+    capture.find_window(agent.settings.window_title)
+    before = capture.crop_to_viewport(capture.capture_frame())
+    inp.execute(AgentAction.PRESS_START)
+    capture.find_window(agent.settings.window_title)
+    after = capture.crop_to_viewport(capture.capture_frame())
+    inp.execute(AgentAction.PRESS_START)
+    return frame_change_ratio(before, after) >= PROBE_ALIVE_RATIO
 
 
 def relaunch_emulator(settings, input_backend, *,
@@ -100,6 +119,16 @@ async def supervised_run(agent, settings, *, max_steps: int | None = None,
             backoff = min(backoff * 2, backoff_max_s)
             continue
         except (WindowNotFoundError, InputError, EmulatorFrozenError) as exc:
+            if isinstance(exc, EmulatorFrozenError):
+                try:
+                    alive = await asyncio.to_thread(emulator_alive_probe, agent)
+                except Exception as probe_exc:
+                    print(f"[supervisor] liveness probe failed: {probe_exc}")
+                    alive = False
+                if alive:
+                    print("[supervisor] false hang — the game answered the "
+                          "START probe; continuing without relaunch")
+                    continue
             print(f"[supervisor] emulator failure: {exc} — relaunching mGBA")
             try:
                 await asyncio.to_thread(

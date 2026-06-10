@@ -325,6 +325,28 @@ def test_ui_overlay_side_menu_panel_is_true():
     assert detect_ui_overlay(frame) is True
 
 
+def test_void_cells_detected_on_black_band():
+    """Out-of-bounds void left of a room: 3 solid-black tile columns."""
+    from core.capture.base import detect_void_cells
+    frame = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (80, 120, 80))
+    frame.paste(Image.new("RGB", (48, GBA_HEIGHT), (0, 0, 0)), (0, 0))
+    cells = detect_void_cells(frame)
+    assert cells == {(col, row) for col in range(3) for row in range(10)}
+
+
+def test_dark_textured_floor_is_not_void():
+    """A dim cave-ish floor (luma ~40) must not read as out-of-bounds."""
+    from core.capture.base import detect_void_cells
+    frame = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (40, 40, 48))
+    assert detect_void_cells(frame) == set()
+
+
+def test_void_free_room_has_no_cells():
+    from core.capture.base import detect_void_cells
+    frame = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (80, 120, 80))
+    assert detect_void_cells(frame) == set()
+
+
 def test_ui_overlay_bright_scattered_floor_is_false():
     """30%+ near-white pixels spread as alternating dots — bright tilework,
     not a UI panel. The whole-frame fraction alone would have said True; a

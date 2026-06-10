@@ -76,7 +76,7 @@ TACTICS:
 - Walls, furniture, and NPCs block movement. If your Recent Steps show the same action repeating, you are blocked or misreading the scene: choose a DIFFERENT direction.
 - When the directions toward your target keep failing, systematically try the remaining directions — including ones that feel AWAY from the target. Stair and door entries often require a sidestep or an approach from the far side.
 - A MOVEMENT FEEDBACK line may report how much of the screen changed after your last actions: roughly 15%+ per tile means you walked; under 2% means you did NOT move (blocked, or you only turned in place). Treat "did NOT move" as proof that direction is impassable from here.
-- A MAP MEMORY grid may show this room's tiles you have already walked (.) and walls you have bumped into (#). Never re-try a direction whose adjacent tile is # — prefer unexplored (?) directions when searching.
+- A MAP MEMORY grid may show this room's tiles you have already walked (.) and blocked tiles (#) — walls you bumped into, plus out-of-bounds black void. Never move toward an adjacent # tile; prefer unexplored (?) directions when searching.
 
 GOAL STATUS — set "goal_status" every turn:
 - "in_progress": still working on the Current Goal (the default).
@@ -134,10 +134,10 @@ def build_prompt(frame: Image.Image, scratchpad_md: str,
     parts = [scratchpad_md.strip()]
     if map_memory:
         parts.append(
-            "MAP MEMORY — tiles of this room discovered by walking, aligned "
-            "to the screen grid (P = you at H5, # = a wall you bumped into, "
-            ". = a tile you have walked, ? = never visited — unknown, NOT "
-            "necessarily blocked):\n" + map_memory
+            "MAP MEMORY — this room's tiles, aligned to the screen grid "
+            "(P = you at H5, # = blocked: a wall you bumped into or "
+            "out-of-bounds void, . = a tile you have walked, ? = never "
+            "visited — unknown, NOT necessarily blocked):\n" + map_memory
         )
     if feedback:
         parts.append(f"MOVEMENT FEEDBACK: {feedback}")
