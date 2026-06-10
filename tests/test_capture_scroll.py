@@ -88,3 +88,57 @@ def test_sprite_noise_tolerated():
 def test_size_mismatch_raises():
     with pytest.raises(ValueError):
         estimate_scroll(Image.new("RGB", (240, 160)), Image.new("RGB", (120, 80)))
+
+
+# ---------------------------------------------------------------------------
+# Mid-scroll captures (live session 10, steps 5-7): a capture taken while the
+# camera is still scrolling sits BETWEEN tile alignments (e.g. 13 of 16 px).
+# No 16px-quantized candidate matches and the frames read as a fake "scene
+# change". The pixel-level refinement pass must snap these to the nearest
+# tile instead.
+# ---------------------------------------------------------------------------
+
+def window_px(world: Image.Image, px: int, py: int) -> Image.Image:
+    return world.crop((px, py, px + 240, py + 160))
+
+
+def noise_world(seed: int = 11, width: int = 480, height: int = 384) -> Image.Image:
+    """Per-PIXEL noise: real pixel art is textured everywhere, so a few px of
+    misalignment ruins every tile candidate (live frames hit 21% residual at
+    the best tile; solid-color tiles only mismatch at their boundaries)."""
+    rng = random.Random(seed)
+    return Image.frombytes("RGB", (width, height),
+                           rng.randbytes(width * height * 3))
+
+
+NOISE = noise_world()
+
+
+def test_mid_scroll_vertical_snaps_to_nearest_tile():
+    before = window_px(NOISE, 5 * TILE_PX, 5 * TILE_PX)
+    after = window_px(NOISE, 5 * TILE_PX, 5 * TILE_PX + 13)   # 13px into a step down
+    estimate = estimate_scroll(before, after)
+    assert (estimate.dx_tiles, estimate.dy_tiles) == (0, 1)
+    assert estimate.matched
+
+
+def test_mid_scroll_horizontal_snaps_to_nearest_tile():
+    before = window_px(NOISE, 5 * TILE_PX, 5 * TILE_PX)
+    after = window_px(NOISE, 5 * TILE_PX + 13, 5 * TILE_PX)
+    estimate = estimate_scroll(before, after)
+    assert (estimate.dx_tiles, estimate.dy_tiles) == (1, 0)
+    assert estimate.matched
+
+
+def test_mid_scroll_diagonal_snaps_both_axes():
+    before = window_px(NOISE, 6 * TILE_PX, 6 * TILE_PX)
+    after = window_px(NOISE, 6 * TILE_PX + 13, 6 * TILE_PX - 13)
+    estimate = estimate_scroll(before, after)
+    assert (estimate.dx_tiles, estimate.dy_tiles) == (1, -1)
+    assert estimate.matched
+
+
+def test_scene_change_not_rescued_by_refinement():
+    other = patterned_world(seed=99)
+    estimate = estimate_scroll(window(WORLD, 5, 5), window(other, 5, 5))
+    assert not estimate.matched

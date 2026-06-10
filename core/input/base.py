@@ -76,16 +76,19 @@ HOTKEY_SETTLE_S = 0.5
 
 # Central tunable table (§2.2). FireRed: a d-pad tap under ~100ms turns the
 # player in place; walking one tile needs a ~250ms+ hold. Values tuned
-# empirically during milestone M2.
+# empirically during milestone M2. MOVE settle is 300ms because a 280ms hold
+# can start a SECOND step (~266ms/tile) that always runs to completion —
+# live session 10 captured the camera 13px mid-scroll at 120ms settle, which
+# read as a fake scene change; 280+300ms outlasts a step begun at release.
 ACTION_TIMING: dict[AgentAction, InputTiming] = {
     AgentAction.PRESS_A: InputTiming(80, 400),
     AgentAction.PRESS_B: InputTiming(80, 300),
     AgentAction.PRESS_START: InputTiming(80, 600),
     AgentAction.PRESS_SELECT: InputTiming(80, 300),
-    AgentAction.MOVE_UP: InputTiming(280, 120),
-    AgentAction.MOVE_DOWN: InputTiming(280, 120),
-    AgentAction.MOVE_LEFT: InputTiming(280, 120),
-    AgentAction.MOVE_RIGHT: InputTiming(280, 120),
+    AgentAction.MOVE_UP: InputTiming(280, 300),
+    AgentAction.MOVE_DOWN: InputTiming(280, 300),
+    AgentAction.MOVE_LEFT: InputTiming(280, 300),
+    AgentAction.MOVE_RIGHT: InputTiming(280, 300),
     AgentAction.FACE_UP: InputTiming(60, 150),
     AgentAction.FACE_DOWN: InputTiming(60, 150),
     AgentAction.FACE_LEFT: InputTiming(60, 150),
