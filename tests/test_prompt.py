@@ -11,7 +11,7 @@ from io import BytesIO
 from PIL import Image
 
 from core.input.base import AgentAction
-from core.prompt import SYSTEM_PROMPT, build_prompt, image_to_b64
+from core.prompt import PLANNER_SYSTEM_PROMPT, SYSTEM_PROMPT, build_planner_prompt, build_prompt, image_to_b64
 
 
 def make_frame(size=(720, 480)):
@@ -138,3 +138,52 @@ class TestBuildPrompt:
     def test_no_game_knowledge_by_default(self):
         messages, _ = build_prompt(make_frame(), "pad")
         assert messages[0]["content"] == SYSTEM_PROMPT
+
+
+class TestPlannerPrompt:
+    def test_message_shape(self):
+        messages, images = build_planner_prompt(
+            make_frame(), "## Milestones\n(empty)", [], "A new session is starting.")
+        assert [m["role"] for m in messages] == ["system", "user"]
+        assert len(images) == 1
+
+    def test_scratchpad_and_trigger_injected(self):
+        messages, _ = build_planner_prompt(
+            make_frame(), "## Milestones\n- step 8: left the bedroom",
+            [], "The actor reports the Current Goal is COMPLETE.")
+        user = messages[1]["content"]
+        assert "step 8: left the bedroom" in user
+        assert "COMPLETE" in user
+
+    def test_recent_observations_listed(self):
+        messages, _ = build_planner_prompt(
+            make_frame(), "pad", ["I am downstairs", "Mom is in front of me"], "t")
+        user = messages[1]["content"]
+        assert "- I am downstairs" in user
+        assert "- Mom is in front of me" in user
+
+    def test_frame_rule_awareness_not_routing(self):
+        # spec §2.3: planner sees pixels for situational awareness only
+        assert "awareness" in PLANNER_SYSTEM_PROMPT.lower()
+        assert "routing" in PLANNER_SYSTEM_PROMPT.lower() \
+            or "routes" in PLANNER_SYSTEM_PROMPT.lower()
+
+    def test_neutral_phrasing_rules_present(self):
+        assert "grid coordinates" in PLANNER_SYSTEM_PROMPT.lower()
+        assert "top-right" in PLANNER_SYSTEM_PROMPT.lower()
+
+    def test_no_story_spoilers(self):
+        # spec §2.3: zero story facts — pretraining supplies the storyline
+        for spoiler in ("Oak", "Pallet", "Viridian", "bedroom", "Champion"):
+            assert spoiler.lower() not in PLANNER_SYSTEM_PROMPT.lower()
+
+    def test_schema_fields_documented(self):
+        for field in ("situation_summary", "next_goal", "subgoals",
+                      "milestone_note", "step_budget"):
+            assert field in PLANNER_SYSTEM_PROMPT
+
+    def test_game_knowledge_appended(self):
+        messages, _ = build_planner_prompt(
+            make_frame(), "pad", [], "t", game_knowledge="Warps trigger on step.")
+        assert "GAME KNOWLEDGE" in messages[0]["content"]
+        assert "Warps trigger on step." in messages[0]["content"]
