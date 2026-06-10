@@ -25,6 +25,7 @@ from .base import (
     detect_ui_overlay,
     frame_change_ratio,
 )
+from .scroll import ScrollEstimate, estimate_scroll
 
 __all__ = [
     "GBA_HEIGHT", "GBA_WIDTH", "GRID_COLS", "GRID_ROWS", "TILE_PX",
@@ -34,6 +35,8 @@ __all__ = [
     "detect_text_box",
     "detect_ui_overlay",
     "frame_change_ratio",
+    "ScrollEstimate",
+    "estimate_scroll",
 ]
 
 
