@@ -53,6 +53,9 @@ class FakeInput:
     def execute(self, action, repeat=1):
         self.executed.append((action, repeat))
 
+    def press_hotkey(self, name):
+        self.executed.append(("hotkey", name))
+
 
 class FakeChatClient:
     def __init__(self, replies, delay_s=0.0):
@@ -433,3 +436,21 @@ class TestGoalFlow:
                    (tmp_path / "run" / "trace.jsonl").read_text().splitlines()]
         planner_rec = [r for r in records if r.get("type") == "planner"][0]
         assert planner_rec["trigger"] == "budget_exhausted"
+
+
+class TestCheckpointIntegration:
+    def test_checkpoint_every_n_steps(self, tmp_path):
+        from core.runner import CheckpointManager
+        client = FakeChatClient([VALID_REPLY])
+        capture, inp = FakeCapture(), FakeInput()
+        pad = Scratchpad(tmp_path / "pad.md")
+        agent = Agent(
+            settings=Settings(), capture=capture, input_backend=inp,
+            client=client, scratchpad=pad, run_dir=tmp_path / "run",
+            checkpoints=CheckpointManager(tmp_path / "run", tmp_path / "pad.md",
+                                          inp, every=2),
+        )
+        asyncio.run(agent.run(max_steps=3))
+        assert ("hotkey", "savestate") in inp.executed
+        manifest = json.loads((tmp_path / "run" / "checkpoint.json").read_text())
+        assert manifest[0]["step"] == 2

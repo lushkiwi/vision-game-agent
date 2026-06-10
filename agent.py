@@ -21,6 +21,7 @@ from pathlib import Path
 from config import Settings, load_settings
 from core.capture import create_capture, detect_text_box, frame_change_ratio
 from core.goals import GoalLifecycle, Planner, PlanTrigger
+from core.runner import CheckpointManager
 from core.input import create_input
 from core.llm import ChatResult, LLMClient, LLMConfig, chat_with_retry, fallback_response
 from core.llm.parse import MAX_ATTEMPTS
@@ -64,7 +65,8 @@ class Agent:
                  inference_timeout_s: float = 300.0,
                  game_knowledge: str | None = None,
                  planner: Planner | None = None,
-                 lifecycle: GoalLifecycle | None = None):
+                 lifecycle: GoalLifecycle | None = None,
+                 checkpoints: CheckpointManager | None = None):
         self.settings = settings
         self.capture = capture
         self.input = input_backend
@@ -75,6 +77,7 @@ class Agent:
         self.game_knowledge = game_knowledge
         self.planner = planner
         self.lifecycle = lifecycle
+        self.checkpoints = checkpoints
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self._trace_path = self.run_dir / "trace.jsonl"
         self._last_viewport = None     # previous step's 240x160 frame
@@ -206,10 +209,14 @@ class Agent:
 
         if self.planner is not None:
             self.planner.note_observation(observation)
+        trigger = None
         if self.lifecycle is not None and self.planner is not None:
             trigger = self.lifecycle.after_step(result.response.goal_status)
             if trigger is not None:
                 await self._run_planner(trigger, grid, step_no)
+        if self.checkpoints is not None:
+            self.checkpoints.maybe_checkpoint(
+                step_no, milestone=trigger is PlanTrigger.GOAL_COMPLETE)
 
         return result
 

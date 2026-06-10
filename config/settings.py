@@ -28,6 +28,7 @@ class Settings:
 
     # -- io --
     runs_dir: Path = Path("runs")
+    checkpoint_every: int = 50        # steps between save-state checkpoints (spec §5)
 
     # -- environment --
     headless: bool = False

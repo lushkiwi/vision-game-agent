@@ -63,3 +63,10 @@ def test_unknown_keys_are_ignored(tmp_path):
     settings = load_settings(env_file=env)
     assert settings.upscale_factor == 4
     assert not hasattr(settings, "not_a_real_field")
+
+
+def test_checkpoint_every_default_and_override(tmp_path, monkeypatch):
+    from config import load_settings
+    assert load_settings(tmp_path / "absent.env").checkpoint_every == 50
+    monkeypatch.setenv("AGENT_CHECKPOINT_EVERY", "10")
+    assert load_settings(tmp_path / "absent.env").checkpoint_every == 10
