@@ -153,6 +153,41 @@
 - [ ] Next: goal-completion detection (model declares success → loop stops),
       warp-tile awareness (don't re-enter stairs), NPC interaction (Mom)
 
+### Milestone 9 — Autonomous goal-setting: Planner/Actor split (2026-06-09/10)
+- [x] Research-autonomy phase shipped per `docs/superpowers/specs/2026-06-09-autonomous-goal-setting-design.md`
+      (plan: `docs/superpowers/plans/2026-06-09-autonomous-goal-setting.md`), built task-by-task with
+      subagent implement→spec-review→quality-review loops. **227 tests green** (was 129). Repo now under git.
+- [x] Actor: `goal_status` (§4.2 schema change: in_progress|complete|stuck) + prompt rules (complete
+      needs visible evidence; one blocked step ≠ stuck)
+- [x] Loop-owned `GoalLifecycle` (core/goals): budgets 10..80 clamped, 5-step churn hysteresis,
+      stall escalation after 3 consecutive failures — triggers, never strategy
+- [x] Planner (core/goals/planner.py + core/prompt/planner.py): event-driven (complete/stuck/budget/
+      cold-open/resume), sees scratchpad + last 5 observations + current frame (awareness-only rule),
+      ZERO story facts in prompt; reuses §4.3/§4.4 parse-retry with `PlannerResponse`; neutral-phrasing
+      lint (pydantic validator bans grid cells + screen directions) feeds the corrective loop
+- [x] Scratchpad ownership: only `## Notes` actor-writable (hijacks dropped + logged in trace);
+      planner-owned `## Current Goal`/`## Sub-goal Stack` + append-only `## Milestones` journal
+- [x] Mechanics-only `game_knowledge.md` (solution knowledge deleted; battle/save/blackout manual added;
+      guard test bans VERIFIED/Oak/Pallet/route names from ever returning)
+- [x] Unattended chassis: save-state checkpoints (`[hotkeys]` 8/7 via mGBA qt.ini `[shortcutKey]`
+      quickSave.1/quickLoad.1) + checkpoint.json manifest + `--resume`; watchdogs (frozen-frame 10×<0.1%,
+      LLM backoff 30s→600s, emulator relaunch, `--max-wallclock`); `scripts/report_run.py` digest
+- [x] **LIVE (2026-06-10): cold-open planner smoke PASSED** — fresh pad, zero story facts, Gemma produced
+      "Speak to Professor Oak to receive the first Pokémon" + 4 sane subgoals, 0 retries
+      (`scripts/verify_planner.py`). Save-state round-trip PASSED (44.3% walk / 0.5% restore).
+- [x] **Session 7 (`runs/agent_20260609_232206`): first fully autonomous session** — no `--goal`.
+      Cold-open goal "Obtain the first Pokémon from Professor Oak" (budget 30); 30 steps, 0 retries;
+      budget exhausted → planner re-planned "Select a starter Pokémon". All goal mechanics worked.
+- **KEY RESEARCH FINDING — goal-entity leakage into perception:** the player never left the bedroom,
+  but from step 1 the actor reported "I am in Professor Oak's laboratory" and by step 15 a fully
+  hallucinated starter-selection menu (Bulbasaur/Charmander/Squirtle), ignoring 0.0% frame-change
+  feedback on every PRESS_A. The goal text naming a story entity (Oak) collapsed the 12B's perception
+  into its priors — the phrasing lint blocks coordinates/directions but not entities. Sessions 1-6
+  taught "goal phrasing leaks into behavior"; session 7 teaches "goal ENTITIES leak into PERCEPTION."
+- [ ] Next: perception-anchoring (actor describes the frame before reading the goal? entity-free goal
+      phrasing? Verifier from spec Approach C?), then the first overnight run (`--max-wallclock 8`,
+      needs `AGENT_ROM_PATH` in .env)
+
 ## Phase 4 — Other Platforms (not started)
 - [ ] Windows backends (dxcam / pydirectinput)
 - [ ] Linux X11 + Xvfb headless backends

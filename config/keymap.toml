@@ -17,7 +17,8 @@ R = "s"
 
 [hotkeys]
 # Emulator-shortcut keys the LOOP presses for checkpointing (spec §5) —
-# the model never sees these. Single keys only (no chords); rebind in
-# mGBA → Settings → Keyboard shortcuts:  Save state 1 → 8, Load state 1 → 7.
+# the model never sees these. Single keys only (no chords); bound in
+# mGBA via ~/.config/mgba/qt.ini [shortcutKey]: quickSave.1=8, quickLoad.1=7
+# (or Settings → Keyboard shortcuts in the GUI).
 savestate = "8"
 loadstate = "7"
