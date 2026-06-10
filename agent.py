@@ -20,6 +20,7 @@ from pathlib import Path
 
 from config import Settings, load_settings
 from core.capture import create_capture, detect_text_box, frame_change_ratio
+from core.goals import GoalLifecycle, Planner, PlanTrigger
 from core.input import create_input
 from core.llm import ChatResult, LLMClient, LLMConfig, chat_with_retry, fallback_response
 from core.llm.parse import MAX_ATTEMPTS
@@ -61,7 +62,9 @@ class Agent:
     def __init__(self, settings: Settings, capture, input_backend, client,
                  scratchpad: Scratchpad, run_dir: str | Path,
                  inference_timeout_s: float = 300.0,
-                 game_knowledge: str | None = None):
+                 game_knowledge: str | None = None,
+                 planner: Planner | None = None,
+                 lifecycle: GoalLifecycle | None = None):
         self.settings = settings
         self.capture = capture
         self.input = input_backend
@@ -70,11 +73,22 @@ class Agent:
         self.run_dir = Path(run_dir)
         self.inference_timeout_s = inference_timeout_s
         self.game_knowledge = game_knowledge
+        self.planner = planner
+        self.lifecycle = lifecycle
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self._trace_path = self.run_dir / "trace.jsonl"
         self._last_viewport = None     # previous step's 240x160 frame
         self._last_summary = None      # previous step's executed actions
         self._last_box_open = False    # dialogue box state last step
+
+    @staticmethod
+    def _now_iso() -> str:
+        return (datetime.now(timezone.utc)
+                .isoformat(timespec="milliseconds").replace("+00:00", "Z"))
+
+    def _write_trace(self, record: dict) -> None:
+        with self._trace_path.open("a") as trace:
+            trace.write(json.dumps(record) + "\n")
 
     async def step(self, step_no: int) -> ChatResult:
         """Run one full §1 iteration and append its flight record."""
@@ -151,7 +165,7 @@ class Agent:
         # act: scratchpad first (a patch must survive even if input fails),
         # then dispatch each command — execute() holds keys per ACTION_TIMING
         # and sleeps the settle window itself
-        self.scratchpad.update(result.response.scratchpad_update)
+        dropped = self.scratchpad.update(result.response.scratchpad_update)
         for command in result.response.actions:
             self.input.execute(command.action, command.repeat)
 
@@ -167,9 +181,9 @@ class Agent:
         self._last_box_open = box_open
 
         record = {
+            "type": "step",
             "step": step_no,
-            "ts": datetime.now(timezone.utc)
-                  .isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "ts": self._now_iso(),
             "screenshot_raw": raw_name,
             "screenshot_grid": grid_name,
             "raw_response": result.raw_response,
@@ -182,18 +196,82 @@ class Agent:
             "scratchpad_update": result.response.scratchpad_update,
             "frame_change_from_prev": frame_change,
             "text_box_open": box_open,
+            "goal_status": result.response.goal_status,
+            "dropped_patch_sections": dropped,
         }
-        with self._trace_path.open("a") as trace:
-            trace.write(json.dumps(record) + "\n")
+        self._write_trace(record)
 
         print(f"[step {step_no}] {summary} | retries={result.retries} "
               f"latency={latency_ms}ms | {observation or '(no observation)'}")
+
+        if self.planner is not None:
+            self.planner.note_observation(observation)
+        if self.lifecycle is not None and self.planner is not None:
+            trigger = self.lifecycle.after_step(result.response.goal_status)
+            if trigger is not None:
+                await self._run_planner(trigger, grid, step_no)
+
         return result
 
-    async def run(self, max_steps: int | None = None) -> None:
-        step_no = 0
-        while max_steps is None or step_no < max_steps:
+    async def _run_planner(self, trigger: PlanTrigger, frame, step_no: int) -> None:
+        """One planning event: consult, apply, journal, trace (spec §2.1)."""
+        context = self.lifecycle.trigger_context(trigger)
+        started = time.monotonic()
+        record = {"type": "planner", "step": step_no, "ts": self._now_iso(),
+                  "trigger": trigger.value}
+        try:
+            outcome = await asyncio.wait_for(
+                asyncio.to_thread(
+                    self.planner.plan, frame, context,
+                    completed=trigger is PlanTrigger.GOAL_COMPLETE,
+                    step_no=step_no,
+                ),
+                timeout=self.inference_timeout_s,
+            )
+        except TimeoutError:
+            # keep the goal; reset the step count so the trigger doesn't
+            # re-fire every step, but keep the failure tally (same goal)
+            self.lifecycle.begin_goal(self.lifecycle.budget, same_goal=True)
+            record.update({
+                "goal": self.scratchpad.current_goal(), "goal_changed": False,
+                "budget": self.lifecycle.budget, "milestone_note": None,
+                "raw_response": "", "retries": 0,
+                "validation_errors":
+                    [f"planner inference timed out after {self.inference_timeout_s:g}s"],
+                "latency_ms": round((time.monotonic() - started) * 1000),
+            })
+            self._write_trace(record)
+            print(f"[planner @ step {step_no}] TIMEOUT — goal kept")
+            return
+        self.lifecycle.begin_goal(outcome.budget,
+                                  same_goal=not outcome.goal_changed)
+        record.update({
+            "goal": outcome.goal, "goal_changed": outcome.goal_changed,
+            "budget": outcome.budget, "milestone_note": outcome.milestone_note,
+            "raw_response": outcome.chat.raw_response,
+            "retries": outcome.chat.retries,
+            "validation_errors": outcome.chat.validation_errors,
+            "latency_ms": round((time.monotonic() - started) * 1000),
+        })
+        self._write_trace(record)
+        print(f"[planner @ step {step_no}] {trigger.value} → "
+              f"goal: {outcome.goal!r} (budget {outcome.budget})")
+
+    async def plan_now(self, trigger: PlanTrigger, step_no: int = 0) -> None:
+        """Planning outside the step cycle: cold open and session resume."""
+        self.capture.find_window(self.settings.window_title)
+        viewport = self.capture.crop_to_viewport(self.capture.capture_frame())
+        grid = self.capture.preprocess_for_llm(viewport)
+        await self._run_planner(trigger, grid, step_no)
+
+    async def run(self, max_steps: int | None = None, start_step: int = 0) -> None:
+        if (self.planner is not None and self.lifecycle is not None
+                and not self.scratchpad.current_goal()):
+            await self.plan_now(PlanTrigger.COLD_OPEN)
+        step_no, done = start_step, 0
+        while max_steps is None or done < max_steps:
             step_no += 1
+            done += 1
             await self.step(step_no)
 
 
@@ -222,15 +300,19 @@ def main(argv=None) -> int:
         scratchpad.set_goal(args.goal)
 
     run_dir = settings.runs_dir / f"agent_{datetime.now():%Y%m%d_%H%M%S}"
+    game_knowledge = load_game_knowledge()
+    client = LLMClient(config)
     agent = Agent(
         settings=settings,
         capture=create_capture(settings),
         input_backend=create_input(settings),
-        client=LLMClient(config),
+        client=client,
         scratchpad=scratchpad,
         run_dir=run_dir,
         inference_timeout_s=timeout,
-        game_knowledge=load_game_knowledge(),
+        game_knowledge=game_knowledge,
+        planner=Planner(client, scratchpad, game_knowledge=game_knowledge),
+        lifecycle=GoalLifecycle(),
     )
 
     print(f"agent session → {run_dir}")

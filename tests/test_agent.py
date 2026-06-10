@@ -263,3 +263,110 @@ class TestRun:
         trace = (tmp_path / "run" / "trace.jsonl").read_text().splitlines()
         assert len(trace) == 2
         assert json.loads(trace[1])["step"] == 2
+
+
+from core.goals import GoalLifecycle, Planner
+
+COMPLETE_REPLY = json.dumps({
+    "observation": "I am downstairs; my mother is visible.",
+    "reasoning": "The goal is achieved.",
+    "scratchpad_update": None,
+    "goal_status": "complete",
+    "actions": [{"action": "WAIT", "repeat": 1}],
+})
+
+PLANNER_REPLY = json.dumps({
+    "situation_summary": "Left the bedroom.",
+    "next_goal": "You have left the house",
+    "subgoals": [],
+    "milestone_note": "Reached the ground floor",
+    "step_budget": 30,
+})
+
+
+def make_goal_agent(tmp_path, client, *, seed_goal="Leave the bedroom"):
+    capture, inp = FakeCapture(), FakeInput()
+    pad = Scratchpad(tmp_path / "pad.md")
+    if seed_goal:
+        pad.set_goal(seed_goal)
+    agent = Agent(
+        settings=Settings(), capture=capture, input_backend=inp,
+        client=client, scratchpad=pad, run_dir=tmp_path / "run",
+        planner=Planner(client, pad), lifecycle=GoalLifecycle(),
+    )
+    return agent, pad
+
+
+class TestGoalFlow:
+    def test_complete_consults_planner(self, tmp_path):
+        client = FakeChatClient([COMPLETE_REPLY, PLANNER_REPLY])
+        agent, pad = make_goal_agent(tmp_path, client)
+        asyncio.run(agent.step(1))
+        assert client.calls == 2
+        assert pad.current_goal() == "You have left the house"
+        assert "step 1: Reached the ground floor" in pad.read()
+
+    def test_in_progress_does_not_consult_planner(self, tmp_path):
+        client = FakeChatClient([VALID_REPLY])
+        agent, _ = make_goal_agent(tmp_path, client)
+        asyncio.run(agent.step(1))
+        assert client.calls == 1
+
+    def test_planner_record_in_trace(self, tmp_path):
+        client = FakeChatClient([COMPLETE_REPLY, PLANNER_REPLY])
+        agent, _ = make_goal_agent(tmp_path, client)
+        asyncio.run(agent.step(1))
+        records = [json.loads(line) for line in
+                   (tmp_path / "run" / "trace.jsonl").read_text().splitlines()]
+        assert records[0].get("type") == "step"
+        assert records[0]["goal_status"] == "complete"
+        planner_recs = [r for r in records if r.get("type") == "planner"]
+        assert len(planner_recs) == 1
+        rec = planner_recs[0]
+        assert rec["trigger"] == "goal_complete"
+        assert rec["goal"] == "You have left the house"
+        assert rec["goal_changed"] is True
+        assert rec["budget"] == 30
+        assert rec["milestone_note"] == "Reached the ground floor"
+
+    def test_cold_open_plans_first(self, tmp_path):
+        client = FakeChatClient([PLANNER_REPLY, VALID_REPLY])
+        agent, pad = make_goal_agent(tmp_path, client, seed_goal=None)
+        asyncio.run(agent.run(max_steps=1))
+        assert client.calls == 2
+        # first call was the planner (its system prompt, not the actor's)
+        assert "strategic planner" in client.seen_messages[0][0]["content"]
+        assert pad.current_goal() == "You have left the house"
+
+    def test_seeded_goal_skips_cold_open(self, tmp_path):
+        client = FakeChatClient([VALID_REPLY])
+        agent, _ = make_goal_agent(tmp_path, client)
+        asyncio.run(agent.run(max_steps=1))
+        assert client.calls == 1
+
+    def test_planner_fallback_keeps_goal(self, tmp_path):
+        client = FakeChatClient([COMPLETE_REPLY, "garbage", "garbage", "garbage"])
+        agent, pad = make_goal_agent(tmp_path, client)
+        asyncio.run(agent.step(1))
+        assert pad.current_goal() == "Leave the bedroom"
+        # completion is still journaled even when planning fell back
+        assert "step 1: Leave the bedroom" in pad.read()
+
+    def test_dropped_patch_sections_logged(self, tmp_path):
+        hijack = json.dumps({
+            "observation": "o", "reasoning": "r",
+            "scratchpad_update": "## Current Goal\nHijacked",
+            "actions": [{"action": "WAIT", "repeat": 1}],
+        })
+        client = FakeChatClient([hijack])
+        agent, pad = make_goal_agent(tmp_path, client)
+        asyncio.run(agent.step(1))
+        record = json.loads(
+            (tmp_path / "run" / "trace.jsonl").read_text().splitlines()[0])
+        assert record["dropped_patch_sections"] == ["Current Goal"]
+        assert pad.current_goal() == "Leave the bedroom"
+
+    def test_legacy_agent_without_planner_unchanged(self, tmp_path):
+        agent, _, inp = make_agent(tmp_path, FakeChatClient([COMPLETE_REPLY]))
+        asyncio.run(agent.step(1))      # no planner/lifecycle → no second call
+        assert inp.executed == [(AgentAction.WAIT, 1)]
