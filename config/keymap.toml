@@ -1,0 +1,16 @@
+# Central GBA-button → keyboard-key mapping (ARCHITECTURE.md §2.2).
+# Values are key names resolved by the platform input backend; edit here if
+# your emulator bindings differ — never in core/input code.
+# Defaults below match mGBA's stock keyboard bindings.
+
+[keymap]
+A = "x"
+B = "z"
+START = "enter"
+SELECT = "backspace"
+UP = "up"
+DOWN = "down"
+LEFT = "left"
+RIGHT = "right"
+L = "a"
+R = "s"

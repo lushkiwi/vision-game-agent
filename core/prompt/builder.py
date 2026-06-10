@@ -1,0 +1,121 @@
+"""Prompt synthesis engine (ARCHITECTURE.md §1 prompt assembly, §4.2).
+
+Packages what the model needs each turn: the annotated frame as a bare
+base64 PNG string (wire shaping — raw_b64 for oMLX vs image_url content
+parts — belongs to the client's payload_format knob, never here), the
+scratchpad markdown verbatim, and a system message that pins the action
+vocabulary to the AgentAction enum and demands a JSON-only reply matching
+the §4.2 schema.
+"""
+
+import base64
+import io
+
+from PIL import Image
+
+from core.capture.base import GRID_COLS, GRID_ROWS
+from core.input.base import AgentAction
+from core.llm.schema import REPEAT_MAX, REPEAT_MIN
+
+_DIRECTION = {"UP": "up", "DOWN": "down", "LEFT": "left", "RIGHT": "right"}
+
+
+def _action_vocabulary() -> str:
+    """Render one doc line per AgentAction so the vocabulary can never
+    drift from the enum the schema validates against."""
+    lines = []
+    for action in AgentAction:
+        prefix, _, suffix = action.name.partition("_")
+        if prefix == "PRESS":
+            doc = f"tap the {suffix} button"
+            if suffix == "A":
+                doc += " (confirm / interact / advance dialogue)"
+            elif suffix == "B":
+                doc += " (cancel / back out)"
+            elif suffix == "START":
+                doc += " (open or close the pause menu)"
+        elif prefix == "MOVE":
+            doc = f"walk exactly one tile {_DIRECTION[suffix]}"
+        elif prefix == "FACE":
+            doc = f"turn in place to face {_DIRECTION[suffix]} WITHOUT stepping"
+        else:  # WAIT
+            doc = "do nothing this turn (waiting out an animation, or unsure)"
+        lines.append(f"- {action.value}: {doc}")
+    return "\n".join(lines)
+
+
+SYSTEM_PROMPT = f"""You are an expert Pokémon FireRed player controlling the game through a Game Boy Advance emulator.
+
+EACH TURN YOU RECEIVE:
+1. A screenshot of the current frame, overlaid with a {GRID_COLS}x{GRID_ROWS} coordinate grid labeled A1 (top-left) to O{GRID_ROWS} (bottom-right). One cell = one walkable tile. The player is always at the screen center, around H5/H6. Grid coordinates are RELATIVE to the screen: a door at J3 is 2 tiles right and 2-3 tiles up from you. The view scrolls with you, so coordinates change after every step.
+2. Your persistent scratchpad: current goal, sub-goal stack, notes, and your recent steps. Use it — it is your only memory between turns.
+
+AVAILABLE ACTIONS (the ONLY valid values for "action"):
+{_action_vocabulary()}
+
+NAVIGATION PROCEDURE (run it EVERY time you plan movement):
+1. Find your target (stairs, door, NPC, item) in THIS frame and name its grid cell.
+2. You are at H5/H6. Compare mechanically, letter by letter and number by number:
+   - target column letter BEFORE H in A-O → MOVE_LEFT (one per letter of distance)
+   - target column letter AFTER H → MOVE_RIGHT
+   - target row number LESS than 5 → MOVE_UP; GREATER than 6 → MOVE_DOWN
+3. Write the comparison into "reasoning", e.g. "stairs at F3: F < H → LEFT x2; 3 < 5 → UP x2".
+Never choose a direction that contradicts this comparison — descriptions like "the stairs are in the top-right of the room" refer to the ROOM, not to where the target sits relative to YOU right now.
+
+TACTICS:
+- In dialogue or menus, use PRESS_A / PRESS_B; never walk while a text box is open.
+- The moment a dialogue box CLOSES, do NOT press A again: if you are facing a sign, poster, or bookshelf, another A re-opens the same text in an endless loop. After closing a dialogue, MOVE away or turn first.
+- To interact with an object or person, FACE it first (if not already facing), then PRESS_A.
+- The view scrolls with every step, so grid coordinates from earlier turns are STALE. Re-derive every coordinate from THIS frame only — never repeat a coordinate from your scratchpad or past observations without confirming it in the current image.
+- Walls, furniture, and NPCs block movement. If your Recent Steps show the same action repeating, you are blocked or misreading the scene: choose a DIFFERENT direction.
+- When the directions toward your target keep failing, systematically try the remaining directions — including ones that feel AWAY from the target. Stair and door entries often require a sidestep or an approach from the far side.
+- A MOVEMENT FEEDBACK line may report how much of the screen changed after your last actions: roughly 15%+ per tile means you walked; under 2% means you did NOT move (blocked, or you only turned in place). Treat "did NOT move" as proof that direction is impassable from here.
+
+SCRATCHPAD UPDATES via "scratchpad_update":
+- null = no change.
+- A plain sentence is appended to your Notes.
+- Include a markdown header "## Current Goal", "## Sub-goal Stack", or "## Notes" to rewrite that whole section.
+
+RESPONSE FORMAT — reply with ONLY one JSON object, no markdown fences, no commentary:
+{{"observation": "<what you see in the frame>", "reasoning": "<why these actions>", "scratchpad_update": null, "actions": [{{"action": "<ACTION>", "repeat": <{REPEAT_MIN}-{REPEAT_MAX}>}}]}}
+
+Example:
+{{"observation": "Small house interior; an NPC stands directly left of me at G6.", "reasoning": "Face the NPC, then talk to them.", "scratchpad_update": null, "actions": [{{"action": "FACE_LEFT", "repeat": 1}}, {{"action": "PRESS_A", "repeat": 1}}]}}"""
+
+
+_FINAL_INSTRUCTION = (
+    "The attached image is the current game frame. Decide your next "
+    "action(s) and reply with ONLY the JSON object."
+)
+
+
+def image_to_b64(image: Image.Image) -> str:
+    """Encode a frame as a bare base64 PNG string (no data: URL prefix)."""
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def build_prompt(frame: Image.Image, scratchpad_md: str,
+                 feedback: str | None = None,
+                 game_knowledge: str | None = None) -> tuple[list[dict], list[str]]:
+    """Assemble (messages, images_b64) ready for chat_with_retry (§4.4).
+
+    feedback is the agent's proprioception line — what the pixel diff said
+    about the previous actions — injected between scratchpad and instruction.
+    game_knowledge is game-specific world/mechanics text (shipped as
+    config/game_knowledge.md — content, not code) appended to the system
+    message as a GAME KNOWLEDGE section.
+    """
+    system = SYSTEM_PROMPT
+    if game_knowledge:
+        system = f"{system}\n\nGAME KNOWLEDGE:\n{game_knowledge.strip()}"
+    parts = [scratchpad_md.strip()]
+    if feedback:
+        parts.append(f"MOVEMENT FEEDBACK: {feedback}")
+    parts.append(_FINAL_INSTRUCTION)
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": "\n\n".join(parts)},
+    ]
+    return messages, [image_to_b64(frame)]

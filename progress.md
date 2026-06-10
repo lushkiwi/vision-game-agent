@@ -1,0 +1,158 @@
+# Project Progress Checklist
+
+## Phase 1 — Architecture
+- [x] `ARCHITECTURE.md` design specification drafted, reviewed, and approved (2026-06-09)
+
+## Phase 2 — OS-Level Plumbing (no AI) ✅ 100% COMPLETE, VERIFIED & LOCKED (2026-06-09)
+### Milestone 1 — Capture Isolation ✅ COMPLETE (verified live 2026-06-09)
+- [x] `requirements.txt` with PEP 508 platform markers (§3.1)
+- [x] `config/` settings loader (defaults < `.env` < `AGENT_*` env vars)
+- [x] `core/capture/base.py` — `BaseCapture`, `WindowGeometry`, crop math, upscale-then-grid preprocessing (§2.1)
+- [x] `core/capture/macos.py` — `QuartzCapture` (CGWindowListCreateImage + `screencapture` fallback)
+- [x] `core/capture/__init__.py` — lazy-import platform factory (§3.1)
+- [x] Unit tests: 15 passed (crop math, grid overlay, config coercion) — TDD, CI-safe
+- [x] `scripts/verify_capture.py`: 5/5 automated checks against live mGBA + FireRed
+- [x] Visual confirmation: pixel-perfect 240x160 viewport, sharp A1–O10 grid labels
+- [x] Found & fixed live: macOS 26 draws 32pt chrome → pinned in `.env`
+
+### Milestone 2 — Input Injection ✅ COMPLETE (verified live 2026-06-09)
+- [x] `core/input/base.py` — `GBAButton`/`AgentAction` enums, `InputTiming`, `ACTION_TIMING` table (§2.2)
+- [x] `config/keymap.toml` — central GBA→keyboard mapping (mGBA defaults)
+- [x] `core/input/macos.py` — `QuartzInput` via CGEventPost + AppKit focus
+- [x] `core/input/__init__.py` — platform factory (loads + validates keymap)
+- [x] Unit tests: 15 new (timing table, keymap, execute semantics) — 30 total green
+- [x] `scripts/verify_input.py` + live sequence: 100ms RIGHT turned in place (0.3% px diff),
+      300ms RIGHT stepped exactly one tile (44% px diff); FACE_LEFT/MOVE_LEFT via
+      ACTION_TIMING returned the player to the start frame (pixel-symmetric diffs)
+- [x] macOS Accessibility permission granted & verified live (no terminal restart needed)
+- [x] Bonus: menu navigation (Start/A/B) through pause menu + bag proven live
+
+### Notes from live M2 run
+- Default ACTION_TIMING values validated as-shipped: 60-100ms = turn only, 280-300ms = one tile
+- Tap → ~0.3% viewport pixel change (sprite redraw); step → 30-44% (camera scroll):
+  M3's verify_roundtrip.py asserts MOVE >15% and round-trip net <5%
+
+### Milestone 3 — Closed Loop ✅ COMPLETE (verified live 2026-06-09)
+- [x] `frame_change_ratio()` in `core/capture/base.py` — TDD'd pixel-diff helper (5 new tests, 35 total green)
+- [x] `scripts/verify_roundtrip.py`: capture → MOVE_RIGHT via input manager → capture,
+      >15% diff asserted; MOVE_LEFT restore asserted; net change <5% asserted
+- [x] Live run 3/3: step 30.4% / return 30.4% / net 0.3% — player restored to start tile
+
+## Phase 3 — Agent Brain ✅ COMPLETE (2026-06-09)
+### Milestone 4 — LLM parsing engine ✅ COMPLETE (2026-06-09)
+- [x] `core/llm/schema.py` — `ActionCommand` / `AgentResponse` (§4.2): strict `AgentAction`
+      enum binding, `repeat` bounded 1..10, `scratchpad_update` required-but-nullable
+      per blueprint, `fallback_response()` WAIT no-op (§4.4)
+- [x] `core/llm/client.py` — `LLMClient` + `LLMConfig.from_env()` (LLM_API_URL /
+      LLM_API_KEY / LLM_MODEL_NAME / PAYLOAD_FORMAT; real env beats `.env`, same
+      precedence as AGENT_*); `payload_format` knob: `image_url_b64` | `raw_b64` (§4.1)
+- [x] `core/llm/parse.py` — strip_markdown_fences → extract_first_json_object
+      (balanced-brace, string-safe) → json.loads → model_validate (§4.3);
+      `chat_with_retry` 3-attempt corrective loop feeding the exact validation error
+      back as a user turn, WAIT fallback on exhaustion; `ChatResult` carries
+      raw_response / retries / validation_errors for the §4.5 flight recorder
+- [x] `tests/test_llm.py` — 40 new tests (TDD, CI-safe, no live model): §6 fixture
+      corpus (fenced JSON, prose-wrapped, truncated, invalid enum), retry
+      recovery/exhaustion/no-mutation, payload shaping per format, httpx.MockTransport
+      client tests — **75 total green**
+- [x] Live smoke: `LLMConfig.from_env()` reads project `.env` (raw_b64 + gemma model);
+      client surfaced a live oMLX HTTP failure cleanly as `LLMError`
+- [x] oMLX on :8000 enforces a real API key (placeholder got 401) — real key now
+      pinned in machine-local `.env`; live text round-trip verified (2026-06-09)
+
+### Milestone 5 — Agent loop & live vision round trip ✅ COMPLETE (2026-06-09)
+- [x] `core/memory/scratchpad.py` — §5 markdown scratchpad: Current Goal / Sub-goal
+      Stack / Notes / Recent Steps; `read()` verbatim for prompts, `update(patch)`
+      (bare text → capped note, `## `-headed patch → section rewrite), loop-owned
+      `record_step()` ring buffer, persists across sessions
+- [x] `core/prompt/builder.py` — system prompt with action vocabulary generated
+      from the AgentAction enum (can't drift), grid semantics, scratchpad patch
+      rules, JSON-only response contract; `image_to_b64` bare PNG b64 (wire
+      shaping stays in the client's payload_format knob)
+- [x] `agent.py` — §1 sequential loop: capture → preprocess → prompt → infer →
+      validate/retry → act; asyncio strictly for inference timeout → WAIT fallback
+      (§8 note 4); §4.5 trace.jsonl flight recorder + per-step PNG pairs;
+      CLI: --max-steps / --goal / --scratchpad / --inference-timeout
+- [x] Unit tests: 31 new (scratchpad semantics/persistence, prompt content,
+      loop order, flight record, timeout fallback) — **106 total green**
+- [x] `scripts/verify_agent_vision.py` — single LIVE iteration, all layers real
+- [x] **LIVE RUN 3/3 PASSED (2026-06-09):** Gemma (e4b @ oMLX, raw_b64) returned
+      valid JSON on the FIRST attempt (0 retries, 3.2s), chose MOVE_RIGHT x1,
+      input backend executed it, post-action diff 30.4% = exactly the one-tile
+      camera-scroll signature from M2 empirics. Full §4.5 record + PNGs in
+      `runs/verify_agent_vision_20260609_191134/`
+- Note: model misread the bedroom as "grassland" — plumbing is proven; VLM scene
+  accuracy (prompt tuning, model size, upscale factor) is the next frontier
+- [x] **Model A/B (2026-06-09), same save/position/goal:** `gemma-4-12B-it-OptiQ-4bit`
+      (now pinned in `.env`) vs e4b-8bit. 12B: correctly read "starting room, likely
+      a bedroom… door and basic furniture" (e4b said "grassland"), 0 retries, used the
+      `## Notes` sectioned scratchpad patch correctly, 5.1s vs 3.2s latency (~1.6x).
+      Chose MOVE_UP x2 into the console/wall → 0.0% diff, caught by the smoke test's
+      blocked-path hint — precise tile-level spatial grounding is the remaining gap.
+      Server also hosts qat-6bit / mxfp8 variants if quality needs another notch.
+      Run: `runs/verify_agent_vision_20260609_192739/`
+
+### Milestone 6 — Closed-loop proprioception (2026-06-09)
+- [x] `frame_change_from_prev` computed each step (prev vs current viewport) and
+      injected as a MOVEMENT FEEDBACK user-turn line (">15%/tile = walked,
+      <2% = blocked"); logged in trace.jsonl; 9 new tests — **115 total green**
+- [x] Anti-parroting prompt rules (coordinates are STALE, re-derive per frame;
+      repeated action = blocked → change direction); system-prompt example swapped
+      off the stairs/bedroom scenario; record_step excerpts cut at word boundaries
+- [x] **A/B sessions, same save/goal ("go downstairs"), 15 steps each:**
+      Session 1 (no feedback, `runs/agent_20260609_192933`): parroted "stairs at
+      J3" all 15 steps, ground into walls for the last 8, ended right of stairs.
+      Session 2 (feedback, `runs/agent_20260609_193754`): fresh observations each
+      step, explicitly reasoned about blocks ("MOVE_RIGHT failed, indicating a
+      wall"), 7 successful tile-moves incl. recovery detour (MOVE_DOWN), ended
+      directly LEFT of the staircase. Neither found the exact warp-entry tile —
+      1-tile-scale spatial resolution is the remaining gap (next levers: upscale
+      4x, more steps, perpendicular-detour tactic in prompt).
+
+### Milestone 7 — Game knowledge prompt + the dialogue-box discovery (2026-06-09)
+- [x] `config/game_knowledge.md` (content, not code) injected as a GAME KNOWLEDGE
+      system-prompt section: warp mechanics, visual conventions, game-start context;
+      `load_game_knowledge()` + `build_prompt(game_knowledge=)`; 4 new tests —
+      **119 total green**
+- [x] Stair geometry verified by manual diagnostic: from the corner tile the route
+      is LEFT → UP onto the mat → LEFT onto the stair-top tile (the warp); the mat
+      itself is decorative. Entry requires moving LEFT — away from "top-right".
+- [x] Sessions 3 & 4 (knowledge enabled, `runs/agent_20260609_194652` /
+      `..._195200`): efficient cross-room navigation, but the agent still never
+      pressed MOVE_LEFT near the stairs (goal-direction fixation) and never warped.
+- [x] **Flight-recorder find (session 4):** an "It's…" dialogue box opened
+      mid-session and toggled across steps 8-15. A text box covers ~26% of the
+      frame — indistinguishable from a tile-step by the pixel-ratio heuristic — so
+      MOVEMENT FEEDBACK reported successful moves while the player was pinned by
+      the box. The model never mentioned the box in its observations.
+- [x] Next: text-box detector in the capture layer feeding "A DIALOGUE BOX IS
+      OPEN — use PRESS_A/B" into the feedback line → shipped in Milestone 8
+
+### Milestone 8 — 🏁 FIRST AUTONOMOUS GOAL COMPLETION (2026-06-09)
+- [x] `detect_text_box()` in core/capture (white-band heuristic): 8/8 against real
+      session-4 frames; agent feedback now reports "DIALOGUE BOX OPEN — PRESS_A/B"
+      and suppresses fake movement readings; `text_box_open` in trace.jsonl
+- [x] NAVIGATION PROCEDURE in system prompt (target cell vs H5/H6, letter/number
+      comparison → direction); goal text de-anchored (no more "top-right")
+- [x] Session 5 (`runs/agent_20260609_200714`): box detection worked (model saw
+      boxes, pressed A, knew movement was locked) and the NAVIGATION PROCEDURE
+      fired ("stairs at I2: I > H → RIGHT") — but on a hallucinated cell (stairs
+      actually at F3), and the poster A-loop ate 11/20 steps
+- [x] Post-dialogue rule (A after a box closes re-examines the sign you face);
+      landmark-conditioned route in game_knowledge.md keyed to the wall poster
+      the model reliably sees — **129 tests green**
+- [x] **Session 6 (`runs/agent_20260609_201254`): goal "Leave the bedroom by going
+      downstairs" ACHIEVED in 8 steps.** First MOVE_LEFTs in 6 sessions (steps 2,
+      4, 7); step 7 executed the exact route LEFT→UP→LEFT and warped; step 9
+      observation: "I am downstairs… my mother is standing in front of me."
+      Steps 9-15 navigated downstairs around Mom, then accidentally re-took the
+      stairs back UP (~step 14) — no goal-completion termination exists yet.
+- Key lesson for the next room: the model's grid-cell reads for distant objects
+  follow its priors, not the frame (claimed stairs at I2 when they sat at F3);
+  landmark-conditioned routes + proprioception beat coordinate trust.
+- [ ] Next: goal-completion detection (model declares success → loop stops),
+      warp-tile awareness (don't re-enter stairs), NPC interaction (Mom)
+
+## Phase 4 — Other Platforms (not started)
+- [ ] Windows backends (dxcam / pydirectinput)
+- [ ] Linux X11 + Xvfb headless backends

@@ -1,0 +1,381 @@
+"""Unit tests for the LLM layer (core/llm/) — no emulator, no live model.
+
+Covers the §6 fixture corpus deferred from Phase 2: markdown-fenced JSON,
+JSON with surrounding prose, truncated JSON, and invalid enum actions, each
+asserted to fail or recover at the right pipeline stage (ARCHITECTURE.md §4).
+"""
+
+import json
+import os
+
+import httpx
+import pytest
+
+from core.input.base import AgentAction
+from core.llm.client import (
+    LLMClient,
+    LLMConfig,
+    LLMConfigError,
+    LLMError,
+    PayloadFormat,
+    build_payload,
+)
+from core.llm.parse import (
+    ParseError,
+    chat_with_retry,
+    extract_first_json_object,
+    parse_agent_response,
+    strip_markdown_fences,
+)
+from core.llm.schema import ActionCommand, AgentResponse, fallback_response
+
+# --------------------------------------------------------------------------
+# Fixture corpus (§6: parse pipeline)
+# --------------------------------------------------------------------------
+
+VALID_DICT = {
+    "observation": "Player centered in bedroom; door visible at J3.",
+    "reasoning": "Walk right twice to reach the door.",
+    "scratchpad_update": None,
+    "actions": [{"action": "MOVE_RIGHT", "repeat": 2}],
+}
+VALID_JSON = json.dumps(VALID_DICT)
+
+FENCED_JSON = f"```json\n{VALID_JSON}\n```"
+FENCED_NO_LANG = f"```\n{VALID_JSON}\n```"
+PROSE_WRAPPED = f"Sure! Here is my analysis:\n{FENCED_JSON}\nLet me know if that helps."
+TRUNCATED_JSON = VALID_JSON[: len(VALID_JSON) // 2]
+UNCLOSED_FENCE = f"```json\n{TRUNCATED_JSON}"
+
+BAD_ENUM_DICT = dict(VALID_DICT, actions=[{"action": "WALK_RIGHT", "repeat": 1}])
+BAD_ENUM_JSON = json.dumps(BAD_ENUM_DICT)
+
+
+# --------------------------------------------------------------------------
+# Schema (§4.2)
+# --------------------------------------------------------------------------
+
+class TestSchema:
+    def test_valid_response_parses(self):
+        response = AgentResponse.model_validate(VALID_DICT)
+        assert response.observation.startswith("Player centered")
+        assert response.scratchpad_update is None
+        assert response.actions[0].action is AgentAction.MOVE_RIGHT
+        assert response.actions[0].repeat == 2
+
+    def test_repeat_defaults_to_one(self):
+        command = ActionCommand(action=AgentAction.PRESS_A)
+        assert command.repeat == 1
+
+    @pytest.mark.parametrize("repeat", [0, -1, 11])
+    def test_repeat_out_of_bounds_rejected(self, repeat):
+        with pytest.raises(Exception) as exc_info:
+            ActionCommand(action=AgentAction.PRESS_A, repeat=repeat)
+        assert "repeat" in str(exc_info.value)
+
+    def test_unknown_action_rejected(self):
+        with pytest.raises(Exception) as exc_info:
+            ActionCommand(action="WALK_RIGHT")
+        assert "WALK_RIGHT" in str(exc_info.value)
+
+    def test_actions_must_be_nonempty(self):
+        with pytest.raises(Exception):
+            AgentResponse.model_validate(dict(VALID_DICT, actions=[]))
+
+    def test_scratchpad_update_is_required_but_nullable(self):
+        # §4.2 blueprint: `scratchpad_update: str | None` with no default —
+        # the model must emit the key explicitly, null meaning "no change".
+        data = dict(VALID_DICT)
+        del data["scratchpad_update"]
+        with pytest.raises(Exception):
+            AgentResponse.model_validate(data)
+        ok = AgentResponse.model_validate(dict(VALID_DICT, scratchpad_update="In bedroom"))
+        assert ok.scratchpad_update == "In bedroom"
+
+    def test_observation_and_reasoning_required(self):
+        for field in ("observation", "reasoning"):
+            data = dict(VALID_DICT)
+            del data[field]
+            with pytest.raises(Exception):
+                AgentResponse.model_validate(data)
+
+    def test_fallback_response_is_safe_noop(self):
+        fallback = fallback_response()
+        assert fallback.reasoning == "validation fallback"
+        assert fallback.scratchpad_update is None
+        assert [c.action for c in fallback.actions] == [AgentAction.WAIT]
+
+
+# --------------------------------------------------------------------------
+# Parse stages (§4.3)
+# --------------------------------------------------------------------------
+
+class TestStripMarkdownFences:
+    def test_strips_json_fence(self):
+        assert strip_markdown_fences(FENCED_JSON).strip() == VALID_JSON
+
+    def test_strips_anonymous_fence(self):
+        assert strip_markdown_fences(FENCED_NO_LANG).strip() == VALID_JSON
+
+    def test_unfenced_text_unchanged(self):
+        assert strip_markdown_fences(VALID_JSON) == VALID_JSON
+
+    def test_unclosed_fence_marker_removed(self):
+        stripped = strip_markdown_fences(UNCLOSED_FENCE)
+        assert "```" not in stripped
+        assert stripped.strip() == TRUNCATED_JSON.strip()
+
+
+class TestExtractFirstJsonObject:
+    def test_extracts_object_with_prose_around(self):
+        text = f"Thinking out loud... {VALID_JSON} ...done."
+        assert extract_first_json_object(text) == VALID_JSON
+
+    def test_extracts_nested_object(self):
+        text = 'noise {"a": {"b": {"c": 1}}, "d": 2} trailing'
+        assert extract_first_json_object(text) == '{"a": {"b": {"c": 1}}, "d": 2}'
+
+    def test_braces_inside_strings_ignored(self):
+        text = '{"observation": "a door shaped like }{", "x": 1}'
+        assert extract_first_json_object(text) == text
+
+    def test_truncated_object_raises(self):
+        with pytest.raises(ParseError):
+            extract_first_json_object(TRUNCATED_JSON)
+
+    def test_no_object_raises(self):
+        with pytest.raises(ParseError):
+            extract_first_json_object("I see a bedroom with a rug.")
+
+
+class TestParsePipeline:
+    def test_happy_path_fenced_with_prose(self):
+        response = parse_agent_response(PROSE_WRAPPED)
+        assert response.actions[0].action is AgentAction.MOVE_RIGHT
+
+    def test_bare_json_parses(self):
+        response = parse_agent_response(VALID_JSON)
+        assert response.actions[0].repeat == 2
+
+    def test_invalid_enum_raises_with_exact_value(self):
+        with pytest.raises(ParseError) as exc_info:
+            parse_agent_response(BAD_ENUM_JSON)
+        assert "WALK_RIGHT" in str(exc_info.value)
+
+    def test_truncated_raises(self):
+        with pytest.raises(ParseError):
+            parse_agent_response(UNCLOSED_FENCE)
+
+    def test_repeat_out_of_bounds_raises(self):
+        bad = json.dumps(
+            dict(VALID_DICT, actions=[{"action": "MOVE_UP", "repeat": 99}])
+        )
+        with pytest.raises(ParseError):
+            parse_agent_response(bad)
+
+    def test_non_json_garbage_raises(self):
+        with pytest.raises(ParseError):
+            parse_agent_response("{not json at all]}")
+
+
+# --------------------------------------------------------------------------
+# Retry loop (§4.4)
+# --------------------------------------------------------------------------
+
+class FakeClient:
+    """Scripted stand-in for LLMClient.chat — records every call."""
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.calls = []          # list of message-list snapshots
+        self.images_seen = []
+
+    def chat(self, messages, images_b64=None, **_):
+        self.calls.append([dict(m) for m in messages])
+        self.images_seen.append(images_b64)
+        return self.replies[len(self.calls) - 1]
+
+
+SYSTEM_TURN = {"role": "system", "content": "You are the navigator."}
+USER_TURN = {"role": "user", "content": "What do you see?"}
+
+
+class TestChatWithRetry:
+    def test_first_try_success_no_retries(self):
+        client = FakeClient([FENCED_JSON])
+        result = chat_with_retry(client, [SYSTEM_TURN, USER_TURN], images_b64=["abc"])
+        assert result.response.actions[0].action is AgentAction.MOVE_RIGHT
+        assert result.retries == 0
+        assert result.validation_errors == []
+        assert result.raw_response == FENCED_JSON
+        assert client.images_seen == [["abc"]]
+
+    def test_recovers_on_second_attempt_with_corrective_turn(self):
+        client = FakeClient([BAD_ENUM_JSON, VALID_JSON])
+        result = chat_with_retry(client, [SYSTEM_TURN, USER_TURN])
+
+        assert result.retries == 1
+        assert len(result.validation_errors) == 1
+        assert result.validation_errors[0].startswith("attempt 1:")
+        assert result.response.actions[0].action is AgentAction.MOVE_RIGHT
+
+        # Second call must carry the failed reply plus the corrective user
+        # turn quoting the exact validation error (§4.4).
+        second_convo = client.calls[1]
+        assert second_convo[0] == SYSTEM_TURN
+        assert second_convo[-2]["role"] == "assistant"
+        assert second_convo[-2]["content"] == BAD_ENUM_JSON
+        assert second_convo[-1]["role"] == "user"
+        assert "failed validation" in second_convo[-1]["content"]
+        assert "WALK_RIGHT" in second_convo[-1]["content"]
+
+    def test_exhaustion_returns_wait_fallback(self):
+        client = FakeClient([BAD_ENUM_JSON, TRUNCATED_JSON, "no json here"])
+        result = chat_with_retry(client, [SYSTEM_TURN, USER_TURN])
+
+        assert len(client.calls) == 3
+        assert result.retries == 3
+        assert len(result.validation_errors) == 3
+        assert result.response.reasoning == "validation fallback"
+        assert [c.action for c in result.response.actions] == [AgentAction.WAIT]
+
+    def test_caller_messages_not_mutated(self):
+        messages = [SYSTEM_TURN, USER_TURN]
+        client = FakeClient([BAD_ENUM_JSON, VALID_JSON])
+        chat_with_retry(client, messages)
+        assert messages == [SYSTEM_TURN, USER_TURN]
+
+
+# --------------------------------------------------------------------------
+# Client config & payload shaping (§4.1)
+# --------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def clean_llm_env(monkeypatch):
+    """Strip real LLM_* / PAYLOAD_FORMAT variables so tests are hermetic."""
+    for key in list(os.environ):
+        if key.startswith("LLM_") or key == "PAYLOAD_FORMAT":
+            monkeypatch.delenv(key)
+
+
+class TestLLMConfig:
+    def test_from_real_env(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("LLM_API_URL", "http://envhost:9000/v1")
+        monkeypatch.setenv("LLM_API_KEY", "sk-env")
+        monkeypatch.setenv("LLM_MODEL_NAME", "env-model")
+        monkeypatch.setenv("PAYLOAD_FORMAT", "raw_b64")
+        config = LLMConfig.from_env(env_file=tmp_path / "missing.env")
+        assert config.api_url == "http://envhost:9000/v1"
+        assert config.api_key == "sk-env"
+        assert config.model == "env-model"
+        assert config.payload_format is PayloadFormat.RAW_B64
+
+    def test_env_file_fallback_and_env_wins(self, monkeypatch, tmp_path):
+        env = tmp_path / ".env"
+        env.write_text(
+            "LLM_API_URL=http://filehost:8000/v1\n"
+            "LLM_API_KEY=sk-file\n"
+            "LLM_MODEL_NAME=file-model\n"
+            "PAYLOAD_FORMAT=raw_b64\n"
+        )
+        config = LLMConfig.from_env(env_file=env)
+        assert config.model == "file-model"
+        assert config.api_key == "sk-file"
+
+        monkeypatch.setenv("LLM_MODEL_NAME", "env-model")
+        config = LLMConfig.from_env(env_file=env)
+        assert config.model == "env-model"          # real env beats file
+        assert config.api_url == "http://filehost:8000/v1"
+
+    def test_payload_format_defaults_to_image_url(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("LLM_MODEL_NAME", "m")
+        config = LLMConfig.from_env(env_file=tmp_path / "missing.env")
+        assert config.payload_format is PayloadFormat.IMAGE_URL_B64
+
+    def test_missing_model_raises(self, tmp_path):
+        with pytest.raises(LLMConfigError):
+            LLMConfig.from_env(env_file=tmp_path / "missing.env")
+
+    def test_unknown_payload_format_raises(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("LLM_MODEL_NAME", "m")
+        monkeypatch.setenv("PAYLOAD_FORMAT", "carrier_pigeon")
+        with pytest.raises(LLMConfigError):
+            LLMConfig.from_env(env_file=tmp_path / "missing.env")
+
+
+class TestBuildPayload:
+    MESSAGES = [
+        {"role": "system", "content": "navigator"},
+        {"role": "user", "content": "what do you see?"},
+    ]
+
+    def test_image_url_b64_shape(self):
+        payload = build_payload(
+            "m", self.MESSAGES, ["AAAA"], PayloadFormat.IMAGE_URL_B64
+        )
+        assert payload["model"] == "m"
+        assert "images" not in payload
+        user_content = payload["messages"][-1]["content"]
+        assert user_content[0] == {"type": "text", "text": "what do you see?"}
+        assert user_content[1]["type"] == "image_url"
+        assert user_content[1]["image_url"]["url"] == "data:image/png;base64,AAAA"
+        # caller's messages must not be mutated
+        assert self.MESSAGES[-1]["content"] == "what do you see?"
+
+    def test_raw_b64_shape(self):
+        payload = build_payload("m", self.MESSAGES, ["AAAA"], PayloadFormat.RAW_B64)
+        assert payload["images"] == ["AAAA"]
+        assert payload["messages"][-1]["content"] == "what do you see?"
+
+    def test_no_images_keeps_plain_messages(self):
+        for fmt in PayloadFormat:
+            payload = build_payload("m", self.MESSAGES, None, fmt)
+            assert payload["messages"] == self.MESSAGES
+            assert "images" not in payload
+
+
+class TestLLMClientChat:
+    @staticmethod
+    def make_client(handler, **config_overrides):
+        config = LLMConfig(
+            api_url="http://test/v1",
+            api_key="sk-test",
+            model="test-model",
+            **config_overrides,
+        )
+        return LLMClient(config, transport=httpx.MockTransport(handler))
+
+    def test_posts_openai_shape_and_returns_content(self):
+        seen = {}
+
+        def handler(request):
+            seen["path"] = request.url.path
+            seen["auth"] = request.headers.get("authorization")
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(
+                200, json={"choices": [{"message": {"content": "hello"}}]}
+            )
+
+        client = self.make_client(handler)
+        text = client.chat([{"role": "user", "content": "hi"}])
+        assert text == "hello"
+        assert seen["path"] == "/v1/chat/completions"
+        assert seen["auth"] == "Bearer sk-test"
+        assert seen["body"]["model"] == "test-model"
+        assert seen["body"]["messages"][0]["content"] == "hi"
+
+    def test_http_error_raises_llm_error(self):
+        def handler(request):
+            return httpx.Response(500, text="boom")
+
+        client = self.make_client(handler)
+        with pytest.raises(LLMError):
+            client.chat([{"role": "user", "content": "hi"}])
+
+    def test_malformed_response_raises_llm_error(self):
+        def handler(request):
+            return httpx.Response(200, json={"unexpected": True})
+
+        client = self.make_client(handler)
+        with pytest.raises(LLMError):
+            client.chat([{"role": "user", "content": "hi"}])

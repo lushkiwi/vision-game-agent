@@ -1,0 +1,23 @@
+# Vision Game Agent — cross-platform dependencies (ARCHITECTURE.md §3.1)
+# PEP 508 environment markers ensure each machine installs only its own backend.
+
+# ── Cross-platform core ──────────────────────────────────────────────
+pillow>=10.1            # frame processing, viewport crop, grid overlay
+pydantic>=2.5           # LLM response schema validation (core/llm, later phase)
+httpx>=0.27             # OpenAI-compatible client (core/llm, later phase)
+mss>=9.0                # Linux capture backend + cross-platform fallback grabber
+
+# ── macOS: Quartz capture + CGEventPost input, AppKit window focus ───
+pyobjc-framework-Quartz>=10.0 ; sys_platform == "darwin"
+pyobjc-framework-Cocoa>=10.0  ; sys_platform == "darwin"
+
+# ── Windows: DXGI desktop duplication + DirectInput scancodes ────────
+dxcam>=0.0.5            ; sys_platform == "win32"
+pywin32>=306            ; sys_platform == "win32"
+pydirectinput>=1.0.4    ; sys_platform == "win32"
+
+# ── Linux desktop & headless (X11 / Xvfb) ────────────────────────────
+python-xlib>=0.33       ; sys_platform == "linux"
+
+# ── Development / tests ──────────────────────────────────────────────
+pytest>=8.0

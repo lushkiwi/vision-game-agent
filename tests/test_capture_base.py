@@ -1,0 +1,271 @@
+"""Unit tests for BaseCapture crop math and grid preprocessing (ARCHITECTURE.md §2.1, §6).
+
+Synthetic window frames only — no emulator, no screen capture, CI-safe.
+"""
+
+import pytest
+from PIL import Image
+
+from config import Settings
+from core.capture.base import (
+    GBA_HEIGHT,
+    GBA_WIDTH,
+    GRID_COLS,
+    GRID_ROWS,
+    TILE_PX,
+    BaseCapture,
+    CaptureError,
+    CaptureGeometryError,
+    WindowGeometry,
+    frame_change_ratio,
+)
+
+
+class StaticCapture(BaseCapture):
+    """Test double: returns a pre-built frame and geometry, no OS calls."""
+
+    def __init__(self, settings, frame, geometry):
+        super().__init__(settings)
+        self._frame = frame
+        self._static_geometry = geometry
+
+    def find_window(self, title_pattern: str = "mGBA") -> WindowGeometry:
+        self._geometry = self._static_geometry
+        return self._geometry
+
+    def capture_frame(self) -> Image.Image:
+        return self._frame
+
+
+def make_game_image() -> Image.Image:
+    """Deterministic 240x160 'GBA framebuffer' with per-pixel structure."""
+    img = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT))
+    px = img.load()
+    for y in range(GBA_HEIGHT):
+        for x in range(GBA_WIDTH):
+            px[x, y] = (x % 256, y % 256, (x * 7 + y * 13) % 256)
+    return img
+
+
+def make_window_frame(
+    game: Image.Image,
+    emu_scale: int = 3,
+    backing_scale: float = 1.0,
+    titlebar_pts: int = 0,
+    bars_px: tuple[int, int] = (0, 0),
+):
+    """Build a synthetic physical-pixel window capture plus its WindowGeometry.
+
+    Layout (physical px): [titlebar strip] above [content = bars + centered game].
+    emu_scale * backing_scale must be an integer for pixel-exact assertions.
+    """
+    total_scale = emu_scale * backing_scale
+    assert total_scale == int(total_scale)
+    total_scale = int(total_scale)
+
+    game_w, game_h = GBA_WIDTH * total_scale, GBA_HEIGHT * total_scale
+    bar_x, bar_y = bars_px
+    content_w, content_h = game_w + bar_x, game_h + bar_y
+    titlebar_px = round(titlebar_pts * backing_scale)
+
+    frame = Image.new("RGB", (content_w, content_h + titlebar_px), (40, 40, 40))
+    scaled_game = game.resize((game_w, game_h), Image.NEAREST)
+    frame.paste(scaled_game, (bar_x // 2, titlebar_px + bar_y // 2))
+
+    geometry = WindowGeometry(
+        x=0,
+        y=0,
+        width=round(content_w / backing_scale),
+        height=round(content_h / backing_scale) + titlebar_pts,
+        scale_factor=backing_scale,
+        content_offset=(0, titlebar_pts),
+    )
+    return frame, geometry
+
+
+def crop_with(settings=None, **frame_kwargs):
+    game = make_game_image()
+    frame, geometry = make_window_frame(game, **frame_kwargs)
+    cap = StaticCapture(settings or Settings(), frame, geometry)
+    cap.find_window()
+    return game, cap.crop_to_viewport(cap.capture_frame())
+
+
+# ---------------------------------------------------------------- crop math
+
+def test_crop_exact_integer_scale_is_pixel_perfect():
+    game, viewport = crop_with(emu_scale=3)
+    assert viewport.size == (GBA_WIDTH, GBA_HEIGHT)
+    assert viewport.tobytes() == game.tobytes()
+
+
+def test_crop_handles_retina_scale_and_titlebar():
+    game, viewport = crop_with(emu_scale=3, backing_scale=2.0, titlebar_pts=28)
+    assert viewport.size == (GBA_WIDTH, GBA_HEIGHT)
+    assert viewport.tobytes() == game.tobytes()
+
+
+def test_crop_strips_pillarbox_bars():
+    game, viewport = crop_with(emu_scale=3, bars_px=(120, 0))
+    assert viewport.tobytes() == game.tobytes()
+
+
+def test_crop_strips_letterbox_bars():
+    game, viewport = crop_with(emu_scale=3, bars_px=(0, 80))
+    assert viewport.tobytes() == game.tobytes()
+
+
+def test_crop_rejects_non_integer_emulator_scale():
+    game = make_game_image()
+    frame = game.resize((600, 400), Image.BILINEAR)  # 2.5x: no integer fit
+    geometry = WindowGeometry(
+        x=0, y=0, width=600, height=400, scale_factor=1.0, content_offset=(0, 0)
+    )
+    cap = StaticCapture(Settings(), frame, geometry)
+    cap.find_window()
+    with pytest.raises(CaptureGeometryError):
+        cap.crop_to_viewport(cap.capture_frame())
+
+
+def test_crop_rejects_window_smaller_than_gba_framebuffer():
+    game = make_game_image()
+    frame = game.resize((200, 120), Image.BILINEAR)
+    geometry = WindowGeometry(
+        x=0, y=0, width=200, height=120, scale_factor=1.0, content_offset=(0, 0)
+    )
+    cap = StaticCapture(Settings(), frame, geometry)
+    cap.find_window()
+    with pytest.raises(CaptureGeometryError):
+        cap.crop_to_viewport(cap.capture_frame())
+
+
+def test_crop_requires_find_window_first():
+    game = make_game_image()
+    frame, geometry = make_window_frame(game)
+    cap = StaticCapture(Settings(), frame, geometry)
+    with pytest.raises(CaptureError):
+        cap.crop_to_viewport(frame)  # find_window never called
+
+
+# ------------------------------------------------------ grid preprocessing
+
+def test_preprocess_output_is_upscaled_by_configured_factor():
+    settings = Settings(upscale_factor=3)
+    cap = StaticCapture(settings, Image.new("RGB", (1, 1)), None)
+    viewport = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (0, 0, 0))
+    out = cap.preprocess_for_llm(viewport)
+    assert out.size == (GBA_WIDTH * 3, GBA_HEIGHT * 3)
+
+
+def test_preprocess_draws_grid_lines_on_tile_boundaries():
+    settings = Settings(upscale_factor=3)
+    cap = StaticCapture(settings, Image.new("RGB", (1, 1)), None)
+    viewport = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (0, 0, 0))
+    out = cap.preprocess_for_llm(viewport)
+    cell = TILE_PX * 3
+
+    # On a black input, every interior tile boundary must be brighter than black.
+    for col in range(1, GRID_COLS):
+        assert sum(out.getpixel((col * cell, out.height // 2))) > 0
+    for row in range(1, GRID_ROWS):
+        assert sum(out.getpixel((out.width // 2, row * cell))) > 0
+
+    # Cell centers (away from lines and corner labels) stay untouched.
+    assert out.getpixel((cell // 2 + cell * 5, cell // 2 + cell * 5)) == (0, 0, 0)
+
+
+def test_preprocess_renders_labels_in_every_corner_cell():
+    settings = Settings(upscale_factor=3)
+    cap = StaticCapture(settings, Image.new("RGB", (1, 1)), None)
+    viewport = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (0, 0, 0))
+    out = cap.preprocess_for_llm(viewport)
+    cell = TILE_PX * 3
+
+    corners = [(0, 0), (GRID_COLS - 1, 0), (0, GRID_ROWS - 1), (GRID_COLS - 1, GRID_ROWS - 1)]
+    for col, row in corners:
+        region = out.crop((col * cell, row * cell, col * cell + cell, row * cell + cell))
+        # Label glyph/background must put non-black pixels inside the cell,
+        # not merely on its boundary lines.
+        inner = region.crop((2, 2, cell - 2, cell - 2))
+        assert inner.getbbox() is not None, f"no label drawn in cell ({col},{row})"
+
+
+# ------------------------------------------------------ frame change ratio
+
+def test_change_ratio_is_zero_for_identical_frames():
+    frame = make_game_image()
+    assert frame_change_ratio(frame, frame.copy()) == 0.0
+
+
+def test_change_ratio_is_one_when_everything_changes():
+    black = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (0, 0, 0))
+    white = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (255, 255, 255))
+    assert frame_change_ratio(black, white) == 1.0
+
+
+def test_change_ratio_counts_exactly_the_changed_region():
+    before = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (0, 0, 0))
+    after = before.copy()
+    after.paste(Image.new("RGB", (24, 16), (255, 255, 255)), (100, 80))
+    expected = (24 * 16) / (GBA_WIDTH * GBA_HEIGHT)
+    assert frame_change_ratio(before, after) == pytest.approx(expected)
+
+
+def test_change_ratio_ignores_subthreshold_noise():
+    before = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (100, 100, 100))
+    after = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (103, 103, 103))
+    assert frame_change_ratio(before, after) == 0.0
+
+
+def test_change_ratio_rejects_mismatched_sizes():
+    a = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT))
+    b = Image.new("RGB", (120, 80))
+    with pytest.raises(ValueError):
+        frame_change_ratio(a, b)
+
+
+# --------------------------------------------------------------------------
+# Dialogue/text-box detection (Milestone 7 follow-up: a text box covers ~26%
+# of the frame and is indistinguishable from movement by pixel ratio alone)
+# --------------------------------------------------------------------------
+
+def _floor_frame():
+    """FireRed-ish floor: warm yellow tiles, luma well below white."""
+    return Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (200, 176, 112))
+
+
+def _with_text_box(frame):
+    """Paint the standard message box: white interior strip across the
+    bottom three tile-rows, dark border."""
+    boxed = frame.copy()
+    boxed.paste(Image.new("RGB", (GBA_WIDTH - 12, 42), (40, 56, 64)), (6, 114))
+    boxed.paste(Image.new("RGB", (GBA_WIDTH - 20, 34), (248, 248, 248)), (10, 118))
+    return boxed
+
+
+def test_text_box_detected():
+    from core.capture.base import detect_text_box
+    assert detect_text_box(_with_text_box(_floor_frame())) is True
+
+
+def test_plain_floor_is_not_a_text_box():
+    from core.capture.base import detect_text_box
+    assert detect_text_box(_floor_frame()) is False
+
+
+def test_white_furniture_outside_band_is_not_a_text_box():
+    from core.capture.base import detect_text_box
+    frame = _floor_frame()
+    # white bed/table in the middle of the room, above the message-box band
+    frame.paste(Image.new("RGB", (40, 40), (250, 250, 250)), (30, 40))
+    assert detect_text_box(frame) is False
+
+
+def test_text_box_with_printed_text_still_detected():
+    from core.capture.base import detect_text_box
+    boxed = _with_text_box(_floor_frame())
+    # dark glyph pixels sprinkle the interior without breaking detection
+    for x in range(16, 200, 3):
+        boxed.putpixel((x, 130), (72, 72, 72))
+        boxed.putpixel((x + 1, 138), (72, 72, 72))
+    assert detect_text_box(boxed) is True
