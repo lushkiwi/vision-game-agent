@@ -412,6 +412,21 @@ class TestLLMConfig:
         with pytest.raises(LLMConfigError):
             LLMConfig.from_env(env_file=tmp_path / "missing.env")
 
+    def test_from_env_reads_sampling_params(self, tmp_path):
+        env = tmp_path / ".env"
+        env.write_text(
+            "LLM_MODEL_NAME=m\nLLM_TEMPERATURE=0.1\nLLM_MAX_TOKENS=256\n"
+        )
+        config = LLMConfig.from_env(env_file=env)
+        assert config.temperature == 0.1
+        assert config.max_tokens == 256
+
+    def test_sampling_defaults_when_unset(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("LLM_MODEL_NAME", "m")
+        config = LLMConfig.from_env(env_file=tmp_path / "missing.env")
+        assert config.temperature == 0.7
+        assert config.max_tokens == 1024
+
 
 class TestBuildPayload:
     MESSAGES = [
@@ -499,6 +514,35 @@ class TestLLMClientChat:
         assert seen["auth"] == "Bearer sk-test"
         assert seen["body"]["model"] == "test-model"
         assert seen["body"]["messages"][0]["content"] == "hi"
+
+    def test_pinned_sampling_params_in_payload(self):
+        seen = {}
+
+        def handler(request):
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(
+                200, json={"choices": [{"message": {"content": "ok"}}]}
+            )
+
+        client = self.make_client(handler)
+        client.chat([{"role": "user", "content": "hi"}])
+        assert seen["body"]["temperature"] == 0.7
+        assert seen["body"]["max_tokens"] == 1024
+
+    def test_caller_gen_kwargs_beat_pinned_defaults(self):
+        seen = {}
+
+        def handler(request):
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(
+                200, json={"choices": [{"message": {"content": "ok"}}]}
+            )
+
+        client = self.make_client(handler)
+        client.chat([{"role": "user", "content": "hi"}],
+                    temperature=0.0, max_tokens=64)
+        assert seen["body"]["temperature"] == 0.0
+        assert seen["body"]["max_tokens"] == 64
 
     def test_http_error_raises_llm_error(self):
         def handler(request):

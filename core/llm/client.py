@@ -45,6 +45,9 @@ class LLMConfig:
     model: str = ""
     payload_format: PayloadFormat = PayloadFormat.IMAGE_URL_B64
     timeout_s: float = DEFAULT_TIMEOUT_S
+    # pinned sampling — recorded in the session header so runs are comparable
+    temperature: float = 0.7
+    max_tokens: int = 1024
 
     @classmethod
     def from_env(cls, env_file: str | Path = ".env") -> "LLMConfig":
@@ -72,6 +75,8 @@ class LLMConfig:
             model=model,
             payload_format=payload_format,
             timeout_s=float(get("LLM_TIMEOUT_S", str(DEFAULT_TIMEOUT_S))),
+            temperature=float(get("LLM_TEMPERATURE", "0.7")),
+            max_tokens=int(get("LLM_MAX_TOKENS", "1024")),
         )
 
 
@@ -133,6 +138,8 @@ class LLMClient:
             self.config.model, messages, images_b64, self.config.payload_format
         )
         payload.update(gen_kwargs)
+        payload.setdefault("temperature", self.config.temperature)
+        payload.setdefault("max_tokens", self.config.max_tokens)
         try:
             response = self._http.post("/chat/completions", json=payload)
         except httpx.HTTPError as exc:
