@@ -69,32 +69,65 @@ TEXT_BOX_BAND = (12, 118, GBA_WIDTH - 12, 152)   # (left, top, right, bottom)
 TEXT_BOX_WHITE_LUMA = 200
 TEXT_BOX_MIN_WHITE_FRACTION = 0.5
 
-# General UI-overlay detector: any large near-white region anywhere in the
-# frame — dialogue box, side menu panel, full-screen menu.
-# Calibration (2026-06-10, real FireRed sessions):
-#   no-UI bedroom frames   → 1.7–6.3% @ luma ≥ 220 (bedsheets, windows)
-#   dialogue/menu frames   → 22–25% @ luma ≥ 220
-# Threshold at 10% sits comfortably above ambient and well below any real UI.
-# Note: small yes/no popups (~4-6% of frame) fall below this threshold — FireRed always pairs them with an open dialogue band, which detect_text_box catches first.
+# General UI-overlay detector. Two conditions, BOTH required:
+#  1. whole-frame near-white fraction ≥ UI_WHITE_FRACTION (calibration
+#     2026-06-10, real frames: no-UI 1.7-6.3%, dialogue/menu 22-25%), and
+#  2. a contiguous UI_BLOCK_COLS x UI_BLOCK_ROWS block of solidly-white tile
+#     cells — real FireRed panels are solid rectangles spanning many tiles;
+#     bright floors scatter white without forming one, and white furniture
+#     (beds ~3x2 cells) stays under the block size.
+# A false positive here is a soft-lock: the prompt asserts "a menu is open,
+# movement is locked" and the frozen-frame watchdog stops counting.
+# Note: small yes/no popups (~4-6% of frame) fall below the fraction gate —
+# FireRed always pairs them with an open dialogue band, which detect_text_box
+# catches first.
 UI_WHITE_LUMA = 220
 UI_WHITE_FRACTION = 0.10
+UI_CELL_WHITE_FRACTION = 0.55   # a tile cell counts as "UI white" above this
+UI_BLOCK_COLS = 4
+UI_BLOCK_ROWS = 2
+
+
+def _white_cell_grid(viewport: Image.Image) -> list[list[bool]]:
+    """Per-tile-cell near-white classification on a 240x160 viewport."""
+    gray = viewport.convert("L")
+    grid = []
+    for row in range(GRID_ROWS):
+        cells = []
+        for col in range(GRID_COLS):
+            cell = gray.crop((col * TILE_PX, row * TILE_PX,
+                              (col + 1) * TILE_PX, (row + 1) * TILE_PX))
+            white = sum(cell.histogram()[UI_WHITE_LUMA:])
+            cells.append(white / (TILE_PX * TILE_PX) >= UI_CELL_WHITE_FRACTION)
+        grid.append(cells)
+    return grid
+
+
+def _has_white_block(grid: list[list[bool]],
+                     cols: int = UI_BLOCK_COLS, rows: int = UI_BLOCK_ROWS) -> bool:
+    for top in range(GRID_ROWS - rows + 1):
+        for left in range(GRID_COLS - cols + 1):
+            if all(grid[top + r][left + c]
+                   for r in range(rows) for c in range(cols)):
+                return True
+    return False
 
 
 def detect_ui_overlay(viewport: Image.Image) -> bool:
-    """Is any large white UI region present anywhere on a 240x160 viewport?
+    """Is a large SOLID white UI region present on a 240x160 viewport?
 
-    Covers dialogue boxes, side menu panels, full-screen menus — anything
-    whose near-white interior pushes the whole-frame white fraction above
-    UI_WHITE_FRACTION. Returns True even when detect_text_box also fires
-    (a dialogue IS a UI overlay); the caller must check box_open first to
-    route to the appropriate feedback branch.
-
-    Calibration: no-UI overworld ≤ 6.3%; dialogue/menu ≥ 22%; threshold 10%.
+    Covers dialogue boxes, side menu panels, full-screen menus. Returns True
+    even when detect_text_box also fires (a dialogue IS a UI overlay); the
+    caller must check box_open first to route to the appropriate feedback
+    branch. Bright-but-scattered frames (sunny tilework, white furniture)
+    are rejected by the contiguous block requirement — see the constants
+    block for why a false positive matters.
     """
     gray = viewport.convert("L")
-    histogram = gray.histogram()
-    white = sum(histogram[UI_WHITE_LUMA:])
-    return white / (gray.width * gray.height) >= UI_WHITE_FRACTION
+    white = sum(gray.histogram()[UI_WHITE_LUMA:])
+    if white / (gray.width * gray.height) < UI_WHITE_FRACTION:
+        return False
+    return _has_white_block(_white_cell_grid(viewport))
 
 
 def detect_text_box(viewport: Image.Image) -> bool:

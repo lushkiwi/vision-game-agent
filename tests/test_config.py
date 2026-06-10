@@ -81,3 +81,17 @@ def test_rom_and_emulator_settings(tmp_path, monkeypatch):
     assert "mgba" in settings.emulator_cmd
     monkeypatch.setenv("AGENT_ROM_PATH", "/roms/fr.gba")
     assert load_settings(tmp_path / "absent.env").rom_path == "/roms/fr.gba"
+
+
+def test_map_memory_and_savestate_defaults(tmp_path):
+    settings = load_settings(tmp_path / "missing.env")
+    assert settings.map_memory is True
+    assert settings.savestate_path == ""
+
+
+def test_map_memory_and_savestate_override(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_MAP_MEMORY", "0")
+    monkeypatch.setenv("AGENT_SAVESTATE_PATH", "/tmp/firered.ss1")
+    settings = load_settings(tmp_path / "missing.env")
+    assert settings.map_memory is False
+    assert settings.savestate_path == "/tmp/firered.ss1"

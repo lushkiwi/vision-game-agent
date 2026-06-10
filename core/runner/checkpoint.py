@@ -9,6 +9,7 @@ manifest in the run directory. restore() reverses it for --resume.
 import json
 import os
 import shutil
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -19,11 +20,15 @@ MANIFEST_NAME = "checkpoint.json"
 
 class CheckpointManager:
     def __init__(self, run_dir: str | Path, scratchpad_path: str | Path,
-                 input_backend, every: int = 50):
+                 input_backend, every: int = 50,
+                 savestate_path: str | Path | None = None,
+                 verify_timeout_s: float = 2.0):
         self.run_dir = Path(run_dir)
         self.scratchpad_path = Path(scratchpad_path)
         self.input = input_backend
         self.every = every
+        self.savestate_path = Path(savestate_path) if savestate_path else None
+        self.verify_timeout_s = verify_timeout_s
         self.manifest_path = self.run_dir / MANIFEST_NAME
         self._last_step = 0
 
@@ -44,12 +49,21 @@ class CheckpointManager:
         """
         checkpoints_dir = self.run_dir / "checkpoints"
         checkpoints_dir.mkdir(parents=True, exist_ok=True)
+        state = self.savestate_path
+        before = state.stat().st_mtime_ns if state and state.exists() else None
         try:
             self.input.press_hotkey("savestate")
         except (InputError, NotImplementedError) as exc:
             # an unattended run must outlive a misconfigured hotkey or a lost
             # window — skip this checkpoint (manifest untouched) and move on
             print(f"[checkpoint] skipped at step {step_no}: {exc}")
+            return False
+        if state is not None and not self._savestate_written(state, before):
+            # the hotkey was sent but the .ss1 never changed — mGBA did not
+            # receive it (lost focus, rebound key). Same policy as a failed
+            # press: skip, leave the manifest untouched, retry next interval.
+            print(f"[checkpoint] skipped at step {step_no}: "
+                  f"savestate file did not update ({state})")
             return False
         copy = checkpoints_dir / f"step_{step_no:04d}_scratchpad.md"
         shutil.copy2(self.scratchpad_path, copy)
@@ -65,6 +79,17 @@ class CheckpointManager:
         os.replace(tmp, self.manifest_path)
         self._last_step = step_no
         return True
+
+    def _savestate_written(self, state: Path, before_mtime_ns: int | None) -> bool:
+        """Poll until the savestate file's mtime moves past its pre-press
+        value (mGBA writes the slot asynchronously after the hotkey)."""
+        deadline = time.monotonic() + self.verify_timeout_s
+        while True:
+            if state.exists() and state.stat().st_mtime_ns != before_mtime_ns:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
 
     def _read_manifest(self) -> list[dict]:
         if not self.manifest_path.is_file():

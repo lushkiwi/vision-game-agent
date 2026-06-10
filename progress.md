@@ -246,6 +246,46 @@ TDD-first across three tracks; **286 tests green, zero warnings** (was 239).
       win32 per §3.1 (lazy imports); ABC abstract surfaces pinned; keymap validation runs for real
       in the stub constructor.
 
+### Milestone 12 — Benchmark hardening: attribution, scroll proprioception, world map, scoring (2026-06-10)
+TDD-first per `docs/superpowers/plans/2026-06-10-benchmark-hardening.md`; **336 tests green** (was 286).
+- [x] **Run attribution:** `build_session_header()` writes a `type: session` record as trace.jsonl
+      line 1 — model, api_url, payload_format, temperature, max_tokens, upscale_factor, map_memory,
+      sha256-12 hashes of both system prompts + game_knowledge + ACTION_TIMING, resumed flag.
+      Sampling pinned: `LLM_TEMPERATURE`/`LLM_MAX_TOKENS` (defaults 0.7/1024) set on every payload
+      (caller gen_kwargs still win). `report.py` step filter narrowed to `type == "step"`.
+- [x] **Scroll estimation** (`core/capture/scroll.py`): ±3-tile alignment search over prev/current
+      raw viewports (NEVER the grid frame) → exact tile displacement; nearest-first candidates with
+      strictly-better wins so uniform frames resolve to (0,0); best-residual > 20% = scene change.
+      Movement feedback now reports "moved you N tile(s) DIRECTION" / "did NOT move" from pixels.
+- [x] **WorldTracker** (`core/memory/world_map.py`): dead-reckoned per-room visited/wall sets fed by
+      scroll estimates + blocked single-direction MOVE batches; rendered as a screen-aligned 15x10
+      MAP MEMORY block in the actor prompt (P at H5, # bumped wall, . walked, ? unknown);
+      `AGENT_MAP_MEMORY=0` disables (benchmark Tier 0). Map is advisory: a step landing on a
+      dialogue trigger is not scroll-measured (documented drift case).
+- [x] **Room-transition events:** unmatched scroll → `world_event` trace record + loop-journaled
+      milestone ("entered a new area (room N)") + planner consult via new `PlanTrigger.ROOM_CHANGED`
+      (gated by the 5-step churn hysteresis); planner now journals `milestone_note` on ANY trigger
+      (a room change can complete a goal), prompt MILESTONES rule updated accordingly.
+- [x] **Detector hardening:** `detect_ui_overlay` requires whole-frame white ≥10% AND a contiguous
+      4x2-cell solidly-white block — bright scattered floors / white furniture can no longer fake
+      "a menu is open" (which froze movement AND blinded the frozen-frame watchdog). Validated
+      against 40 real session frames (no-UI: 0-1 white cells; dialogue: 38-39 cells + block).
+      `scripts/calibrate_detectors.py` prints per-frame metrics (+ `--live`) for re-pinning
+      thresholds on unseen scene types (battles, naming screen, Pokémon Centers) before overnight runs.
+- [x] **Checkpoint verification:** `CheckpointManager(savestate_path=…)` polls the `.ss1` mtime
+      after the savestate hotkey (2s budget); unchanged file = skip + retry next interval, same
+      policy as a failed press. `AGENT_SAVESTATE_PATH` setting; legacy behavior when unset.
+- [x] **Benchmark:** `BENCHMARK.md` — declared tiers (0 pixels-only / 1 +map memory / 2 future
+      RAM-assisted), standard protocol (standard save, fixed budget, pinned sampling, 3 runs,
+      header required), scoring rubric (mechanical rows: room transitions + planner-confirmed
+      completions; story rows adjudicated from journal + PNGs). `core/runner/scoring.py` +
+      `scripts/score_run.py` compute the mechanical score from any trace.
+- Behavior change pinned in tests: planner `milestone_note` is now journaled even when the trigger
+  was not goal-complete (`test_milestone_note_journaled_even_when_not_completed` replaces
+  `test_not_completed_writes_no_milestone`).
+- [ ] Next: first Tier-1 session (MAP MEMORY live) on the longer budget; battle/naming-screen frame
+      calibration via `calibrate_detectors.py` before the first overnight run.
+
 ## Phase 4 — Other Platforms (baselines stubbed — Milestone 11)
 - [x] Windows backend stubs + §3.1 factory routing + ABC contract tests (Milestone 11)
 - [ ] Windows backends (dxcam / pydirectinput) — implement against the stub docstring maps

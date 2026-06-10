@@ -92,6 +92,26 @@ class TestTriggerContext:
             assert lc.trigger_context(trigger)
 
 
+class TestWorldEvent:
+    def test_no_trigger_before_hysteresis(self):
+        lifecycle = GoalLifecycle()
+        for _ in range(MIN_GOAL_STEPS - 1):
+            lifecycle.after_step("in_progress")
+        assert lifecycle.note_world_event() is None
+
+    def test_room_changed_after_min_steps(self):
+        lifecycle = GoalLifecycle()
+        for _ in range(MIN_GOAL_STEPS):
+            lifecycle.after_step("in_progress")
+        assert lifecycle.note_world_event() is PlanTrigger.ROOM_CHANGED
+
+    def test_room_changed_context_mentions_completion_check(self):
+        lifecycle = GoalLifecycle()
+        context = lifecycle.trigger_context(PlanTrigger.ROOM_CHANGED)
+        assert "new" in context.lower()
+        assert "complete" in context.lower()
+
+
 # ---------------------------------------------------------------------------
 # Planner tests
 # ---------------------------------------------------------------------------
@@ -148,10 +168,17 @@ class TestPlanner:
         planner.plan(FRAME, "trigger", completed=True, step_no=8)
         assert "- step 8: Leave the bedroom" in pad.read()
 
-    def test_not_completed_writes_no_milestone(self, tmp_path):
+    def test_milestone_note_journaled_even_when_not_completed(self, tmp_path):
+        # a ROOM_CHANGED consult can complete a goal: the planner's note is
+        # journaled on ANY trigger, not only actor-reported completion
         planner, pad = make_planner(tmp_path, [planner_reply()])
+        planner.plan(FRAME, "room changed", completed=False, step_no=8)
+        assert "- step 8: Reached the ground floor" in pad.read()
+
+    def test_no_note_and_not_completed_writes_no_milestone(self, tmp_path):
+        planner, pad = make_planner(tmp_path, [planner_reply(milestone_note=None)])
         planner.plan(FRAME, "trigger", completed=False, step_no=8)
-        assert "Reached the ground floor" not in pad.read()
+        assert "step 8:" not in pad.read()
 
     def test_empty_next_goal_keeps_current(self, tmp_path):
         planner, pad = make_planner(tmp_path, [planner_reply(next_goal="")])

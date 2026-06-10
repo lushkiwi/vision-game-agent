@@ -23,6 +23,7 @@ class PlanTrigger(StrEnum):
     GOAL_COMPLETE = "goal_complete"
     GOAL_STUCK = "goal_stuck"
     BUDGET_EXHAUSTED = "budget_exhausted"
+    ROOM_CHANGED = "room_changed"
 
 
 def clamp_budget(value: int | None) -> int:
@@ -58,6 +59,14 @@ class GoalLifecycle:
             return PlanTrigger.BUDGET_EXHAUSTED
         return None
 
+    def note_world_event(self) -> PlanTrigger | None:
+        """A mechanical scene transition was detected this step. Consult the
+        planner so it can verify goal completion — gated by the same churn
+        hysteresis as stuck reports (a fresh goal gets its 5 steps first)."""
+        if self.steps_on_goal >= MIN_GOAL_STEPS:
+            return PlanTrigger.ROOM_CHANGED
+        return None
+
     def trigger_context(self, trigger: PlanTrigger) -> str:
         """The 'why you are being consulted' line handed to the planner.
         Autonomy rule (spec §6): we state the FACT of failure, never what
@@ -69,6 +78,11 @@ class GoalLifecycle:
         if trigger is PlanTrigger.SESSION_RESUME:
             return ("The session was just resumed from a checkpoint. "
                     "Re-orient from the journal and decide the next goal.")
+        if trigger is PlanTrigger.ROOM_CHANGED:
+            return ("The screen just changed completely — the agent entered a "
+                    "new room/area (or a battle or cutscene started). Decide "
+                    "whether the Current Goal is now complete; if it is, record "
+                    "it in milestone_note and set the next goal.")
         base = ("The actor reports it is STUCK on the Current Goal."
                 if trigger is PlanTrigger.GOAL_STUCK
                 else f"The Current Goal used its whole {self.budget}-step "

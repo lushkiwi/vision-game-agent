@@ -151,6 +151,22 @@ class TestBuildPrompt:
         messages, _ = build_prompt(make_frame(), "pad")
         assert messages[0]["content"] == SYSTEM_PROMPT
 
+    def test_map_memory_block_in_user_message(self):
+        rendered = "   ABCDEFGHIJKLMNO\n 1 ???????????????"
+        messages, _ = build_prompt(
+            make_frame(), "# Agent Scratchpad", map_memory=rendered)
+        user = messages[1]["content"]
+        assert "MAP MEMORY" in user
+        assert rendered in user
+        assert user.index("Scratchpad") < user.index("MAP MEMORY")
+
+    def test_no_map_memory_block_by_default(self):
+        messages, _ = build_prompt(make_frame(), "# Agent Scratchpad")
+        assert "MAP MEMORY" not in messages[1]["content"]
+
+    def test_system_prompt_explains_map_memory(self):
+        assert "MAP MEMORY" in SYSTEM_PROMPT
+
 
 class TestPlannerPrompt:
     def test_message_shape(self):

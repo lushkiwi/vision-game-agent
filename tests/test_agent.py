@@ -136,6 +136,199 @@ class TestStep:
         assert any("timed out" in e for e in record["validation_errors"])
 
 
+def patterned_world(seed=7, tiles_w=30, tiles_h=24):
+    import random
+    rng = random.Random(seed)
+    world = Image.new("RGB", (tiles_w * 16, tiles_h * 16))
+    for ty in range(tiles_h):
+        for tx in range(tiles_w):
+            color = (rng.randrange(256), rng.randrange(256), rng.randrange(256))
+            world.paste(Image.new("RGB", (16, 16), color), (tx * 16, ty * 16))
+    return world
+
+
+def window(world, tile_x, tile_y):
+    return world.crop((tile_x * 16, tile_y * 16, tile_x * 16 + 240, tile_y * 16 + 160))
+
+
+class SequenceCapture(FakeCapture):
+    """Yields a scripted sequence of 240x160 viewports, one per step."""
+
+    def __init__(self, viewports):
+        super().__init__()
+        self.viewports = list(viewports)
+        self.index = -1
+
+    def crop_to_viewport(self, frame):
+        self.calls.append("crop_to_viewport")
+        self.index += 1
+        return self.viewports[min(self.index, len(self.viewports) - 1)]
+
+
+class TestScrollIntegration:
+    def make_sequence_agent(self, tmp_path, viewports, replies=None, **kwargs):
+        client = FakeChatClient(replies or [VALID_REPLY])
+        agent = Agent(
+            settings=Settings(),
+            capture=SequenceCapture(viewports),
+            input_backend=FakeInput(),
+            client=client,
+            scratchpad=Scratchpad(tmp_path / "pad.md"),
+            run_dir=tmp_path / "run",
+            **kwargs,
+        )
+        return agent, client
+
+    def test_walked_feedback_names_tiles_and_direction(self, tmp_path):
+        world = patterned_world()
+        agent, client = self.make_sequence_agent(
+            tmp_path, [window(world, 5, 5), window(world, 6, 5)])
+        asyncio.run(agent.run(max_steps=2))
+        second_user = client.seen_messages[1][-1]["content"]
+        assert "moved you 1 tile RIGHT" in second_user
+        records = [json.loads(l) for l in
+                   (tmp_path / "run" / "trace.jsonl").read_text().splitlines()
+                   if json.loads(l)["type"] == "step"]
+        assert records[0]["scroll"] is None
+        assert records[1]["scroll"]["dx_tiles"] == 1
+        assert records[1]["scroll"]["dy_tiles"] == 0
+        assert records[1]["scroll"]["matched"] is True
+        assert records[1]["room_no"] == 1
+
+    def test_blocked_move_marks_wall_and_reports_blocked(self, tmp_path):
+        world = patterned_world()
+        frame = window(world, 5, 5)
+        agent, client = self.make_sequence_agent(tmp_path, [frame, frame])
+        asyncio.run(agent.run(max_steps=2))
+        second_user = client.seen_messages[1][-1]["content"]
+        assert "did NOT move" in second_user
+        assert "MOVE_RIGHT x2" in second_user
+        assert (1, 0) in agent.world.walls       # VALID_REPLY walks MOVE_RIGHT x2
+
+    def test_scene_change_writes_world_event_and_milestone(self, tmp_path):
+        world, other = patterned_world(), patterned_world(seed=99)
+        agent, client = self.make_sequence_agent(
+            tmp_path, [window(world, 5, 5), window(other, 5, 5)])
+        asyncio.run(agent.run(max_steps=2))
+        second_user = client.seen_messages[1][-1]["content"]
+        assert "SCENE CHANGED" in second_user
+        records = [json.loads(l) for l in
+                   (tmp_path / "run" / "trace.jsonl").read_text().splitlines()]
+        events = [r for r in records if r["type"] == "world_event"]
+        assert len(events) == 1
+        assert events[0]["event"] == "room_change"
+        assert events[0]["room_no"] == 2
+        assert events[0]["step"] == 2
+        assert agent.world.room_no == 2
+        assert "entered a new area (room 2)" in agent.scratchpad.read()
+
+    def test_map_memory_rendered_into_prompt(self, tmp_path):
+        agent, client = self.make_sequence_agent(
+            tmp_path, [window(patterned_world(), 5, 5)])
+        asyncio.run(agent.step(1))
+        user = client.seen_messages[0][-1]["content"]
+        assert "MAP MEMORY" in user
+        assert "ABCDEFGHIJKLMNO" in user
+
+    def test_map_memory_disabled_by_setting(self, tmp_path):
+        client = FakeChatClient([VALID_REPLY])
+        agent = Agent(
+            settings=Settings(map_memory=False),
+            capture=SequenceCapture([window(patterned_world(), 5, 5)]),
+            input_backend=FakeInput(), client=client,
+            scratchpad=Scratchpad(tmp_path / "pad.md"),
+            run_dir=tmp_path / "run",
+        )
+        asyncio.run(agent.step(1))
+        assert "MAP MEMORY" not in client.seen_messages[0][-1]["content"]
+
+    def test_room_change_consults_planner_after_hysteresis(self, tmp_path):
+        from core.goals import PlanOutcome
+        from core.llm import ChatResult
+        from core.llm.schema import planner_fallback
+
+        class FakePlanner:
+            def __init__(self):
+                self.contexts = []
+
+            def note_observation(self, text):
+                pass
+
+            def plan(self, frame, context, *, completed, step_no):
+                self.contexts.append(context)
+                return PlanOutcome(goal="g", goal_changed=False, budget=40,
+                                   milestone_note=None,
+                                   chat=ChatResult(planner_fallback(), "", 0, []))
+
+        world, other = patterned_world(), patterned_world(seed=99)
+        # 6 frames: 5 quiet steps, then a scene change on step 6
+        frames = [window(world, 5, 5)] * 5 + [window(other, 5, 5)]
+        client = FakeChatClient([VALID_REPLY])
+        agent = Agent(
+            settings=Settings(),
+            capture=SequenceCapture(frames),
+            input_backend=FakeInput(), client=client,
+            scratchpad=Scratchpad(tmp_path / "pad.md"),
+            run_dir=tmp_path / "run",
+            planner=FakePlanner(), lifecycle=GoalLifecycle(),
+        )
+        agent.scratchpad.set_goal("seeded goal")   # suppress cold-open planning
+        asyncio.run(agent.run(max_steps=6))
+        assert len(agent.planner.contexts) == 1
+        assert "new room" in agent.planner.contexts[0]
+        planner_records = [
+            json.loads(l) for l in
+            (tmp_path / "run" / "trace.jsonl").read_text().splitlines()
+            if json.loads(l)["type"] == "planner"
+        ]
+        assert planner_records[0]["trigger"] == "room_changed"
+
+
+class TestSessionHeader:
+    def test_header_fields(self):
+        from agent import build_session_header
+        from core.llm import LLMConfig
+
+        header = build_session_header(Settings(), LLMConfig(model="m"), "knowledge")
+        assert header["model"] == "m"
+        assert header["temperature"] == 0.7
+        assert header["max_tokens"] == 1024
+        assert header["upscale_factor"] == 4
+        assert header["map_memory"] is True
+        assert header["resumed"] is False
+        for key in ("system_prompt_sha256", "planner_prompt_sha256",
+                    "game_knowledge_sha256", "action_timing_sha256"):
+            assert len(header[key]) == 12, key
+
+    def test_knowledge_hash_changes_with_content(self):
+        from agent import build_session_header
+        from core.llm import LLMConfig
+
+        a = build_session_header(Settings(), LLMConfig(model="m"), "alpha")
+        b = build_session_header(Settings(), LLMConfig(model="m"), "beta")
+        assert a["game_knowledge_sha256"] != b["game_knowledge_sha256"]
+        assert a["system_prompt_sha256"] == b["system_prompt_sha256"]
+
+    def test_agent_writes_session_record_first(self, tmp_path):
+        agent, _, _ = make_agent(
+            tmp_path, FakeChatClient([VALID_REPLY]),
+            session_header={"model": "m", "temperature": 0.7},
+        )
+        asyncio.run(agent.step(1))
+        lines = (tmp_path / "run" / "trace.jsonl").read_text().splitlines()
+        first, second = json.loads(lines[0]), json.loads(lines[1])
+        assert first["type"] == "session"
+        assert first["model"] == "m"
+        assert "ts" in first
+        assert second["type"] == "step"
+
+    def test_no_header_no_session_record(self, tmp_path):
+        agent, _, _ = make_agent(tmp_path, FakeChatClient([VALID_REPLY]))
+        asyncio.run(agent.step(1))
+        lines = (tmp_path / "run" / "trace.jsonl").read_text().splitlines()
+        assert json.loads(lines[0])["type"] == "step"
+
+
 class TestClosedLoopFeedback:
     def test_no_feedback_on_first_step(self, tmp_path):
         client = FakeChatClient([VALID_REPLY])
