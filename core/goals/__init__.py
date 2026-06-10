@@ -10,8 +10,10 @@ from .lifecycle import (
     PlanTrigger,
     clamp_budget,
 )
+from .planner import PlanOutcome, Planner
 
 __all__ = [
     "BUDGET_DEFAULT", "BUDGET_MAX", "BUDGET_MIN", "MIN_GOAL_STEPS",
-    "STALL_FAILURES", "GoalLifecycle", "PlanTrigger", "clamp_budget",
+    "STALL_FAILURES", "GoalLifecycle", "PlanOutcome", "Planner",
+    "PlanTrigger", "clamp_budget",
 ]

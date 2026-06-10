@@ -82,3 +82,111 @@ class TestTriggerContext:
         lc = GoalLifecycle()
         for trigger in PlanTrigger:
             assert lc.trigger_context(trigger)
+
+
+# ---------------------------------------------------------------------------
+# Planner tests
+# ---------------------------------------------------------------------------
+
+import json
+
+from PIL import Image
+
+from core.goals import PlanOutcome, Planner
+from core.memory import Scratchpad
+
+
+def planner_reply(**overrides):
+    data = {"situation_summary": "Left the bedroom.",
+            "next_goal": "You have left the house",
+            "subgoals": ["reach the front door"],
+            "milestone_note": "Reached the ground floor",
+            "step_budget": 30}
+    data.update(overrides)
+    return json.dumps(data)
+
+
+class SeqClient:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.calls = 0
+        self.convos = []
+
+    def chat(self, messages, images_b64=None, **_):
+        self.calls += 1
+        self.convos.append([dict(m) for m in messages])
+        return self.replies[min(self.calls, len(self.replies)) - 1]
+
+
+def make_planner(tmp_path, replies):
+    pad = Scratchpad(tmp_path / "pad.md")
+    pad.set_goal("Leave the bedroom")
+    return Planner(SeqClient(replies), pad), pad
+
+
+FRAME = Image.new("RGB", (720, 480), (40, 80, 40))
+
+
+class TestPlanner:
+    def test_applies_new_goal_and_subgoals(self, tmp_path):
+        planner, pad = make_planner(tmp_path, [planner_reply()])
+        outcome = planner.plan(FRAME, "trigger", completed=False, step_no=8)
+        assert outcome.goal == "You have left the house"
+        assert outcome.goal_changed is True
+        assert outcome.budget == 30
+        assert pad.current_goal() == "You have left the house"
+        assert "- reach the front door" in pad.read()
+
+    def test_completed_goal_is_journaled_with_step(self, tmp_path):
+        planner, pad = make_planner(tmp_path, [planner_reply()])
+        planner.plan(FRAME, "trigger", completed=True, step_no=8)
+        assert "- step 8: Reached the ground floor" in pad.read()
+
+    def test_completed_without_note_journals_old_goal(self, tmp_path):
+        planner, pad = make_planner(tmp_path, [planner_reply(milestone_note=None)])
+        planner.plan(FRAME, "trigger", completed=True, step_no=8)
+        assert "- step 8: Leave the bedroom" in pad.read()
+
+    def test_not_completed_writes_no_milestone(self, tmp_path):
+        planner, pad = make_planner(tmp_path, [planner_reply()])
+        planner.plan(FRAME, "trigger", completed=False, step_no=8)
+        assert "Reached the ground floor" not in pad.read()
+
+    def test_empty_next_goal_keeps_current(self, tmp_path):
+        planner, pad = make_planner(tmp_path, [planner_reply(next_goal="")])
+        outcome = planner.plan(FRAME, "trigger", completed=False, step_no=8)
+        assert outcome.goal == "Leave the bedroom"
+        assert outcome.goal_changed is False
+        assert pad.current_goal() == "Leave the bedroom"
+
+    def test_same_goal_text_is_not_a_change(self, tmp_path):
+        planner, _ = make_planner(
+            tmp_path, [planner_reply(next_goal="Leave the bedroom")])
+        outcome = planner.plan(FRAME, "trigger", completed=False, step_no=8)
+        assert outcome.goal_changed is False
+
+    def test_validation_exhaustion_keeps_goal(self, tmp_path):
+        planner, pad = make_planner(tmp_path, ["garbage, not json"])
+        outcome = planner.plan(FRAME, "trigger", completed=False, step_no=8)
+        assert outcome.goal == "Leave the bedroom"
+        assert outcome.goal_changed is False
+        assert outcome.chat.retries == 3
+
+    def test_budget_clamped(self, tmp_path):
+        planner, _ = make_planner(tmp_path, [planner_reply(step_budget=500)])
+        outcome = planner.plan(FRAME, "trigger", completed=False, step_no=8)
+        assert outcome.budget == 80
+
+    def test_observation_ring_buffer(self, tmp_path):
+        planner, _ = make_planner(tmp_path, [planner_reply()])
+        for i in range(8):
+            planner.note_observation(f"obs {i}")
+        planner.plan(FRAME, "trigger", completed=False, step_no=8)
+        user = planner.client.convos[0][-1]["content"]
+        assert "obs 7" in user and "obs 3" in user
+        assert "obs 2" not in user      # last 5 only (spec §2.3)
+
+    def test_trigger_context_in_prompt(self, tmp_path):
+        planner, _ = make_planner(tmp_path, [planner_reply()])
+        planner.plan(FRAME, "third failed attempt", completed=False, step_no=8)
+        assert "third failed attempt" in planner.client.convos[0][-1]["content"]
