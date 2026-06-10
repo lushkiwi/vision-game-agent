@@ -18,7 +18,7 @@ _TRUTHY = {"1", "true", "yes", "on"}
 class Settings:
     # -- capture (core/capture) --
     window_title: str = "mGBA"
-    upscale_factor: int = 3
+    upscale_factor: int = 4   # 3x made the 12B misread scenes; 4x fixed it (session 8)
     macos_titlebar_points: int = 28   # standard macOS chrome; 0 for borderless
     crop_tolerance_px: int = 8        # max unexplained px per axis (§7 edge case 9)
 

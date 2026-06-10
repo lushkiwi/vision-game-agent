@@ -20,7 +20,9 @@ def test_defaults_when_nothing_is_configured(tmp_path):
     settings = load_settings(env_file=tmp_path / "does-not-exist.env")
     assert settings == Settings()
     assert settings.window_title == "mGBA"
-    assert settings.upscale_factor == 3
+    # 4x default since session 8: at 3x the 12B misread the bedroom as a lab;
+    # at 4x scene classification became accurate at unchanged latency
+    assert settings.upscale_factor == 4
 
 
 def test_env_file_overrides_defaults(tmp_path):
