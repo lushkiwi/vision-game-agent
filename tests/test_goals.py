@@ -1,5 +1,9 @@
 """Unit tests for the loop-owned goal lifecycle (spec §2.1)."""
 
+import json
+
+from PIL import Image
+
 from core.goals import (
     BUDGET_DEFAULT,
     BUDGET_MAX,
@@ -7,9 +11,12 @@ from core.goals import (
     MIN_GOAL_STEPS,
     STALL_FAILURES,
     GoalLifecycle,
+    PlanOutcome,
+    Planner,
     PlanTrigger,
     clamp_budget,
 )
+from core.memory import Scratchpad
 
 
 class TestClampBudget:
@@ -87,13 +94,6 @@ class TestTriggerContext:
 # ---------------------------------------------------------------------------
 # Planner tests
 # ---------------------------------------------------------------------------
-
-import json
-
-from PIL import Image
-
-from core.goals import PlanOutcome, Planner
-from core.memory import Scratchpad
 
 
 def planner_reply(**overrides):
@@ -190,3 +190,13 @@ class TestPlanner:
         planner, _ = make_planner(tmp_path, [planner_reply()])
         planner.plan(FRAME, "third failed attempt", completed=False, step_no=8)
         assert "third failed attempt" in planner.client.convos[0][-1]["content"]
+
+    def test_cold_open_fallback_leaves_goal_empty(self, tmp_path):
+        # cold open (no previous goal) + validation exhaustion: goal stays "",
+        # goal_changed False — the loop re-plans on the next trigger instead
+        pad = Scratchpad(tmp_path / "pad.md")
+        planner = Planner(SeqClient(["garbage, not json"]), pad)
+        outcome = planner.plan(FRAME, "trigger", completed=False, step_no=0)
+        assert outcome.goal == ""
+        assert outcome.goal_changed is False
+        assert pad.current_goal() == ""

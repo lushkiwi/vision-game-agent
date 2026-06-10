@@ -51,7 +51,7 @@ class Planner:
             self.client, messages, images_b64=images,
             model_cls=PlannerResponse, fallback=planner_fallback,
         )
-        response: PlannerResponse = result.response
+        response: PlannerResponse = result.response  # always PlannerResponse per model_cls above
 
         # journal first: a completed goal must be recorded even if the new
         # goal came from the fallback (spec §7 — milestones are the memory)
@@ -61,6 +61,8 @@ class Planner:
             self.scratchpad.append_milestone(f"step {step_no}: {milestone}")
 
         goal = response.next_goal.strip() or previous_goal
+        # bool(goal) lets cold-open+fallback pass through as ("", False) —
+        # the loop sees no goal was set and simply re-plans on the next trigger
         goal_changed = bool(goal) and goal != previous_goal
         if goal_changed:
             self.scratchpad.set_goal(goal)
