@@ -334,6 +334,32 @@ class TestBuildPayload:
             assert "images" not in payload
 
 
+class TestGoalStatus:
+    def _minimal(self, **extra):
+        data = {
+            "observation": "o", "reasoning": "r", "scratchpad_update": None,
+            "actions": [{"action": "WAIT", "repeat": 1}],
+        }
+        data.update(extra)
+        return data
+
+    def test_defaults_to_in_progress(self):
+        resp = AgentResponse.model_validate(self._minimal())
+        assert resp.goal_status == "in_progress"
+
+    def test_accepts_complete_and_stuck(self):
+        for status in ("complete", "stuck"):
+            resp = AgentResponse.model_validate(self._minimal(goal_status=status))
+            assert resp.goal_status == status
+
+    def test_rejects_unknown_status(self):
+        with pytest.raises(ParseError):
+            parse_agent_response(json.dumps(self._minimal(goal_status="done")))
+
+    def test_fallback_is_in_progress(self):
+        assert fallback_response().goal_status == "in_progress"
+
+
 class TestLLMClientChat:
     @staticmethod
     def make_client(handler, **config_overrides):

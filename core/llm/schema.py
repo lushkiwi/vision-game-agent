@@ -7,12 +7,16 @@ core/input — the single source of truth for what the agent may do — and
 a route.
 """
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from core.input.base import AgentAction
 
 REPEAT_MIN = 1
 REPEAT_MAX = 10
+
+GoalStatus = Literal["in_progress", "complete", "stuck"]
 
 
 class ActionCommand(BaseModel):
@@ -25,6 +29,7 @@ class AgentResponse(BaseModel):
     reasoning: str                    # why it chose these actions
     scratchpad_update: str | None     # patch for core/memory (None = no change)
     actions: list[ActionCommand] = Field(min_length=1)
+    goal_status: GoalStatus = "in_progress"   # spec §2.2: actor's read on the Current Goal
 
 
 def fallback_response() -> AgentResponse:
