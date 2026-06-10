@@ -106,6 +106,9 @@ class Agent:
         viewport = self.capture.crop_to_viewport(self.capture.capture_frame())
         grid = self.capture.preprocess_for_llm(viewport)
 
+        # NOTE: when the supervisor retries a step after a failure, this
+        # step number is re-recorded — PNGs are overwritten and trace.jsonl
+        # gets a second record with the same step (dedupe by (step, ts)).
         raw_name = f"step_{step_no:04d}_raw.png"
         grid_name = f"step_{step_no:04d}_grid.png"
         viewport.save(self.run_dir / raw_name)

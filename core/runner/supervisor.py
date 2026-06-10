@@ -66,7 +66,18 @@ async def supervised_run(agent, settings, *, max_steps: int | None = None,
             continue
         except (WindowNotFoundError, InputError, EmulatorFrozenError) as exc:
             print(f"[supervisor] emulator failure: {exc} — relaunching mGBA")
-            relaunch_emulator(settings, agent.input, boot_wait_s=boot_wait_s)
+            try:
+                await asyncio.to_thread(
+                    relaunch_emulator, settings, agent.input,
+                    boot_wait_s=boot_wait_s,
+                )
+            except RuntimeError:
+                raise   # no ROM path configured — permanently broken, fail fast
+            except Exception as relaunch_exc:
+                print(f"[supervisor] relaunch failed: {relaunch_exc} — "
+                      f"backing off {backoff:g}s")
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, backoff_max_s)
             continue
         backoff = backoff_initial_s
         step_no += 1

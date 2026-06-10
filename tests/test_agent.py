@@ -455,6 +455,7 @@ class TestFrozenFrameDetector:
         client = FakeChatClient([VALID_REPLY])
         agent = TestTextBoxFeedback.make_boxed_agent(tmp_path, client)
         asyncio.run(agent.run(max_steps=15))     # must not raise
+        assert agent._frozen_steps == 0      # box frames reset, never accumulate
 
 
 class TestCheckpointIntegration:

@@ -140,6 +140,30 @@ class TestSupervisedRun:
         asyncio.run(supervised_run(agent, None, max_steps=100, max_wallclock_s=0.0))
         assert agent.steps_run == []
 
+    def test_missing_rom_path_fails_fast(self):
+        # a permanently-broken config must not loop forever
+        from config import Settings
+        agent = ScriptedAgent([EmulatorFrozenError("hung"), "ok"])
+        with pytest.raises(RuntimeError):
+            asyncio.run(supervised_run(agent, Settings(), max_steps=1))
+
+    def test_transient_relaunch_failure_backs_off_and_retries(self, monkeypatch):
+        import core.runner.supervisor as sup
+        attempts = []
+
+        def flaky_relaunch(settings, inp, **kw):
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise OSError("emulator binary busy")
+
+        monkeypatch.setattr(sup, "relaunch_emulator", flaky_relaunch)
+        agent = ScriptedAgent(
+            [EmulatorFrozenError("hung"), EmulatorFrozenError("hung"), "ok"])
+        asyncio.run(supervised_run(agent, None, max_steps=1,
+                                   backoff_initial_s=0.0))
+        assert len(attempts) == 2
+        assert agent.steps_run == [1]
+
 
 class TestRelaunch:
     def test_relaunch_spawns_and_loads_state(self, monkeypatch):
@@ -155,7 +179,6 @@ class TestRelaunch:
         assert inp.hotkeys_pressed == ["loadstate"]
 
     def test_relaunch_without_rom_path_raises(self):
-        import pytest
         from config import Settings
         with pytest.raises(RuntimeError):
             relaunch_emulator(Settings(), HotkeyInput(), boot_wait_s=0.0)
