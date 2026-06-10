@@ -242,6 +242,16 @@ class TestGameKnowledge:
         assert knowledge is not None
         assert "warp" in knowledge.lower()
 
+    def test_mechanics_only_no_solution_knowledge(self):
+        # spec §4: manual-level mechanics OK; routes/locations/story banned
+        from agent import load_game_knowledge
+        knowledge = load_game_knowledge().lower()
+        for spoiler in ("verified", "oak", "pallet", "route 1", "bedroom",
+                        "top-right", "poster"):
+            assert spoiler not in knowledge, f"solution knowledge leaked: {spoiler!r}"
+        for mechanic in ("fight", "save", "black out"):
+            assert mechanic in knowledge, f"missing manual mechanic: {mechanic!r}"
+
 
 class TestExcerpt:
     def test_truncates_at_word_boundary(self):
