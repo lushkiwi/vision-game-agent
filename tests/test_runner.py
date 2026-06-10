@@ -52,6 +52,21 @@ class TestCheckpoint:
         manifest = json.loads((tmp_path / "run" / "checkpoint.json").read_text())
         assert [m["step"] for m in manifest] == [50, 100]
 
+    def test_input_failure_skips_checkpoint_without_crashing(self, tmp_path):
+        from core.input import InputError
+
+        class FailingInput:
+            def press_hotkey(self, name):
+                raise InputError("no window")
+
+        pad = tmp_path / "pad.md"
+        pad.write_text("# Agent Scratchpad\n")
+        mgr = CheckpointManager(tmp_path / "run", pad, FailingInput(), every=50)
+        assert mgr.maybe_checkpoint(50) is False
+        assert not (tmp_path / "run" / "checkpoint.json").exists()
+        # interval not consumed: a later attempt still fires
+        assert mgr._last_step == 0
+
 
 class TestRestore:
     def test_restore_loads_state_and_scratchpad(self, tmp_path):
@@ -68,3 +83,10 @@ class TestRestore:
     def test_restore_without_checkpoints_raises(self, tmp_path):
         with pytest.raises(FileNotFoundError):
             restore(tmp_path / "empty", tmp_path / "pad.md", HotkeyInput())
+
+    def test_restore_with_empty_manifest_raises(self, tmp_path):
+        run_dir = tmp_path / "run"
+        run_dir.mkdir()
+        (run_dir / "checkpoint.json").write_text("[]")
+        with pytest.raises(FileNotFoundError):
+            restore(run_dir, tmp_path / "pad.md", HotkeyInput())

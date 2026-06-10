@@ -215,6 +215,8 @@ class Agent:
             if trigger is not None:
                 await self._run_planner(trigger, grid, step_no)
         if self.checkpoints is not None:
+            # a planner timeout leaves the trigger set — checkpointing on it is
+            # harmless (state saved either way); milestone just means "force now"
             self.checkpoints.maybe_checkpoint(
                 step_no, milestone=trigger is PlanTrigger.GOAL_COMPLETE)
 

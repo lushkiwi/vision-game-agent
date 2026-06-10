@@ -439,6 +439,8 @@ class TestGoalFlow:
 
 
 class TestCheckpointIntegration:
+    """Checkpointing wired into the agent loop (spec §5)."""
+
     def test_checkpoint_every_n_steps(self, tmp_path):
         from core.runner import CheckpointManager
         client = FakeChatClient([VALID_REPLY])
@@ -454,3 +456,4 @@ class TestCheckpointIntegration:
         assert ("hotkey", "savestate") in inp.executed
         manifest = json.loads((tmp_path / "run" / "checkpoint.json").read_text())
         assert manifest[0]["step"] == 2
+        assert len(manifest) == 1
