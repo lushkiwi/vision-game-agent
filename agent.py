@@ -13,6 +13,7 @@ can be replayed by eye without re-running the model.
 
 import argparse
 import asyncio
+import hashlib
 import json
 import time
 from datetime import datetime, timezone
@@ -63,6 +64,39 @@ def load_game_knowledge(path: str | Path = GAME_KNOWLEDGE_PATH) -> str | None:
     return text or None
 
 
+def _sha12(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+def build_session_header(settings: Settings, config, game_knowledge: str | None,
+                         *, resumed: bool = False) -> dict:
+    """Run-attribution record (§4.5 extension): everything that must be known
+    to compare two sessions — model + sampling, capture geometry, prompt and
+    knowledge hashes, timing-table hash. Written as trace.jsonl line 1."""
+    from core.input.base import ACTION_TIMING
+    from core.prompt.builder import SYSTEM_PROMPT
+    from core.prompt.planner import PLANNER_SYSTEM_PROMPT
+
+    timing = json.dumps(
+        {a.value: [t.hold_ms, t.post_delay_ms] for a, t in ACTION_TIMING.items()},
+        sort_keys=True,
+    )
+    return {
+        "model": config.model,
+        "api_url": config.api_url,
+        "payload_format": str(config.payload_format),
+        "temperature": config.temperature,
+        "max_tokens": config.max_tokens,
+        "upscale_factor": settings.upscale_factor,
+        "map_memory": settings.map_memory,
+        "system_prompt_sha256": _sha12(SYSTEM_PROMPT),
+        "planner_prompt_sha256": _sha12(PLANNER_SYSTEM_PROMPT),
+        "game_knowledge_sha256": _sha12(game_knowledge or ""),
+        "action_timing_sha256": _sha12(timing),
+        "resumed": resumed,
+    }
+
+
 class Agent:
     """Wires capture, prompt, LLM, scratchpad, and input into the game loop."""
 
@@ -72,7 +106,8 @@ class Agent:
                  game_knowledge: str | None = None,
                  planner: Planner | None = None,
                  lifecycle: GoalLifecycle | None = None,
-                 checkpoints: CheckpointManager | None = None):
+                 checkpoints: CheckpointManager | None = None,
+                 session_header: dict | None = None):
         self.settings = settings
         self.capture = capture
         self.input = input_backend
@@ -90,6 +125,10 @@ class Agent:
         self._last_summary = None      # previous step's executed actions
         self._last_box_open = False    # dialogue box state last step
         self._frozen = FrozenFrameWatchdog()   # §6 watchdog 3
+        if session_header is not None:
+            self._write_trace(
+                {"type": "session", "ts": self._now_iso(), **session_header}
+            )
 
     @staticmethod
     def _now_iso() -> str:
@@ -373,6 +412,8 @@ def main(argv=None) -> int:
         lifecycle=GoalLifecycle(),
         checkpoints=CheckpointManager(run_dir, args.scratchpad, input_backend,
                                       every=settings.checkpoint_every),
+        session_header=build_session_header(
+            settings, config, game_knowledge, resumed=bool(args.resume)),
     )
 
     print(f"agent session → {run_dir}")

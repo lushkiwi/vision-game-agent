@@ -136,6 +136,51 @@ class TestStep:
         assert any("timed out" in e for e in record["validation_errors"])
 
 
+class TestSessionHeader:
+    def test_header_fields(self):
+        from agent import build_session_header
+        from core.llm import LLMConfig
+
+        header = build_session_header(Settings(), LLMConfig(model="m"), "knowledge")
+        assert header["model"] == "m"
+        assert header["temperature"] == 0.7
+        assert header["max_tokens"] == 1024
+        assert header["upscale_factor"] == 4
+        assert header["map_memory"] is True
+        assert header["resumed"] is False
+        for key in ("system_prompt_sha256", "planner_prompt_sha256",
+                    "game_knowledge_sha256", "action_timing_sha256"):
+            assert len(header[key]) == 12, key
+
+    def test_knowledge_hash_changes_with_content(self):
+        from agent import build_session_header
+        from core.llm import LLMConfig
+
+        a = build_session_header(Settings(), LLMConfig(model="m"), "alpha")
+        b = build_session_header(Settings(), LLMConfig(model="m"), "beta")
+        assert a["game_knowledge_sha256"] != b["game_knowledge_sha256"]
+        assert a["system_prompt_sha256"] == b["system_prompt_sha256"]
+
+    def test_agent_writes_session_record_first(self, tmp_path):
+        agent, _, _ = make_agent(
+            tmp_path, FakeChatClient([VALID_REPLY]),
+            session_header={"model": "m", "temperature": 0.7},
+        )
+        asyncio.run(agent.step(1))
+        lines = (tmp_path / "run" / "trace.jsonl").read_text().splitlines()
+        first, second = json.loads(lines[0]), json.loads(lines[1])
+        assert first["type"] == "session"
+        assert first["model"] == "m"
+        assert "ts" in first
+        assert second["type"] == "step"
+
+    def test_no_header_no_session_record(self, tmp_path):
+        agent, _, _ = make_agent(tmp_path, FakeChatClient([VALID_REPLY]))
+        asyncio.run(agent.step(1))
+        lines = (tmp_path / "run" / "trace.jsonl").read_text().splitlines()
+        assert json.loads(lines[0])["type"] == "step"
+
+
 class TestClosedLoopFeedback:
     def test_no_feedback_on_first_step(self, tmp_path):
         client = FakeChatClient([VALID_REPLY])

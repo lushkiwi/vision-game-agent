@@ -11,7 +11,7 @@ _OUTCOMES = {"goal_complete": "completed", "goal_stuck": "stuck",
 def summarize_trace(trace_path: str | Path) -> dict:
     records = [json.loads(line) for line
                in Path(trace_path).read_text().splitlines() if line.strip()]
-    steps = [r for r in records if r.get("type") != "planner"]
+    steps = [r for r in records if r.get("type") == "step"]
     planning = [r for r in records if r.get("type") == "planner"]
 
     spans: list[dict] = []
