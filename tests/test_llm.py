@@ -10,7 +10,7 @@ import os
 
 import httpx
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from core.input.base import AgentAction
 from core.llm.client import (
@@ -29,7 +29,13 @@ from core.llm.parse import (
     parse_agent_response,
     strip_markdown_fences,
 )
-from core.llm.schema import ActionCommand, AgentResponse, fallback_response
+from core.llm.schema import (
+    ActionCommand,
+    AgentResponse,
+    PlannerResponse,
+    fallback_response,
+    planner_fallback,
+)
 
 # --------------------------------------------------------------------------
 # Fixture corpus (§6: parse pipeline)
@@ -466,3 +472,61 @@ class TestGenericRetry:
         })])
         result = chat_with_retry(client, [])
         assert isinstance(result.response, AgentResponse)
+
+
+# --------------------------------------------------------------------------
+# Planner schema with neutral-phrasing lint (spec §2.3)
+# --------------------------------------------------------------------------
+
+class TestPlannerResponse:
+    def _make(self, **overrides):
+        data = {"situation_summary": "fresh start",
+                "next_goal": "You have left the house",
+                "subgoals": [], "milestone_note": None, "step_budget": 30}
+        data.update(overrides)
+        return PlannerResponse.model_validate(data)
+
+    def test_valid_response(self):
+        resp = self._make()
+        assert resp.next_goal == "You have left the house"
+        assert resp.step_budget == 30
+
+    def test_lint_rejects_grid_coordinates(self):
+        # spec §2.3: goal phrasing leaks into behavior — coordinates banned
+        with pytest.raises(ValidationError):
+            self._make(next_goal="Reach the stairs at F3")
+
+    def test_lint_rejects_screen_directions(self):
+        for phrase in ("Go to the top-right corner", "the upper left stairs",
+                       "head to the bottom-right"):
+            with pytest.raises(ValidationError):
+                self._make(next_goal=phrase)
+
+    def test_lint_allows_neutral_goals(self):
+        self._make(next_goal="You are standing outside the house")
+        self._make(next_goal="A starter Pokémon is in your party")
+
+    def test_empty_next_goal_means_keep_current(self):
+        assert self._make(next_goal="").next_goal == ""
+
+    def test_defaults(self):
+        resp = PlannerResponse.model_validate(
+            {"situation_summary": "s", "next_goal": "Leave the room"})
+        assert resp.subgoals == []
+        assert resp.milestone_note is None
+        assert resp.step_budget == 40
+
+    def test_planner_fallback_keeps_goal(self):
+        fb = planner_fallback()
+        assert fb.next_goal == ""
+
+    def test_lint_error_reaches_corrective_loop(self):
+        # a coordinate-laced goal must trigger the retry machinery, then converge
+        bad = json.dumps({"situation_summary": "s", "next_goal": "stairs at F3"})
+        good = json.dumps({"situation_summary": "s", "next_goal": "You are downstairs"})
+        client = SeqClient([bad, good])
+        result = chat_with_retry(client, [], model_cls=PlannerResponse,
+                                 fallback=planner_fallback)
+        assert result.retries == 1
+        assert result.response.next_goal == "You are downstairs"
+        assert "neutral" in client.convos[1][-1]["content"]

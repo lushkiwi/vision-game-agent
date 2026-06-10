@@ -17,23 +17,33 @@ from .parse import (
     parse_response,
     strip_markdown_fences,
 )
-from .schema import ActionCommand, AgentResponse, fallback_response
+from .schema import (
+    ActionCommand,
+    AgentResponse,
+    GoalStatus,
+    PlannerResponse,
+    fallback_response,
+    planner_fallback,
+)
 
 __all__ = [
     "ActionCommand",
     "AgentResponse",
     "ChatResult",
+    "GoalStatus",
     "LLMClient",
     "LLMConfig",
     "LLMConfigError",
     "LLMError",
     "ParseError",
     "PayloadFormat",
+    "PlannerResponse",
     "build_payload",
     "chat_with_retry",
     "extract_first_json_object",
     "fallback_response",
     "parse_agent_response",
     "parse_response",
+    "planner_fallback",
     "strip_markdown_fences",
 ]
