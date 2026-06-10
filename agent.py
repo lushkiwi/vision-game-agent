@@ -21,7 +21,7 @@ from pathlib import Path
 from config import Settings, load_settings
 from core.capture import create_capture, detect_text_box, frame_change_ratio
 from core.goals import GoalLifecycle, Planner, PlanTrigger
-from core.runner import CheckpointManager, EmulatorFrozenError
+from core.runner import CheckpointManager, EmulatorFrozenError, restore, supervised_run
 from core.input import create_input
 from core.llm import ChatResult, LLMClient, LLMConfig, chat_with_retry, fallback_response
 from core.llm.parse import MAX_ATTEMPTS
@@ -317,6 +317,11 @@ def main(argv=None) -> int:
     parser.add_argument("--inference-timeout", type=float, default=None,
                         help="seconds before one inference (all retries) is "
                              "abandoned for a WAIT fallback")
+    parser.add_argument("--resume", default=None, metavar="RUN_DIR",
+                        help="resume a previous session from its latest "
+                             "checkpoint (loads save state + scratchpad)")
+    parser.add_argument("--max-wallclock", type=float, default=None,
+                        metavar="HOURS", help="hard stop after this many hours")
     args = parser.parse_args(argv)
 
     settings = load_settings()
@@ -324,17 +329,29 @@ def main(argv=None) -> int:
     # all 3 retry attempts may each take a full HTTP timeout
     timeout = args.inference_timeout or config.timeout_s * MAX_ATTEMPTS + 15
 
+    capture = create_capture(settings)
+    input_backend = create_input(settings)
+    client = LLMClient(config)
+    game_knowledge = load_game_knowledge()
+
+    start_step = 0
+    initial_trigger = None
+    if args.resume:
+        run_dir = Path(args.resume)
+        start_step = restore(run_dir, args.scratchpad, input_backend)
+        initial_trigger = PlanTrigger.SESSION_RESUME
+        print(f"resumed from checkpoint at step {start_step}")
+    else:
+        run_dir = settings.runs_dir / f"agent_{datetime.now():%Y%m%d_%H%M%S}"
+
     scratchpad = Scratchpad(args.scratchpad)
     if args.goal:
         scratchpad.set_goal(args.goal)
 
-    run_dir = settings.runs_dir / f"agent_{datetime.now():%Y%m%d_%H%M%S}"
-    game_knowledge = load_game_knowledge()
-    client = LLMClient(config)
     agent = Agent(
         settings=settings,
-        capture=create_capture(settings),
-        input_backend=create_input(settings),
+        capture=capture,
+        input_backend=input_backend,
         client=client,
         scratchpad=scratchpad,
         run_dir=run_dir,
@@ -342,13 +359,21 @@ def main(argv=None) -> int:
         game_knowledge=game_knowledge,
         planner=Planner(client, scratchpad, game_knowledge=game_knowledge),
         lifecycle=GoalLifecycle(),
+        checkpoints=CheckpointManager(run_dir, args.scratchpad, input_backend,
+                                      every=settings.checkpoint_every),
     )
 
     print(f"agent session → {run_dir}")
     print(f"model {config.model} @ {config.api_url} ({config.payload_format})")
-    print(f"scratchpad: {scratchpad.path} | max steps: {args.max_steps or '∞'}\n")
+    print(f"scratchpad: {scratchpad.path} | max steps: {args.max_steps or '∞'} "
+          f"| wallclock: {args.max_wallclock or '∞'}h\n")
     try:
-        asyncio.run(agent.run(max_steps=args.max_steps))
+        asyncio.run(supervised_run(
+            agent, settings, max_steps=args.max_steps, start_step=start_step,
+            initial_trigger=initial_trigger,
+            max_wallclock_s=(args.max_wallclock * 3600
+                             if args.max_wallclock else None),
+        ))
     except KeyboardInterrupt:
         print("\nstopped by user")
     return 0
