@@ -29,6 +29,7 @@ class WorldTracker:
         self.y = 0
         self.visited: set[tuple[int, int]] = {(0, 0)}
         self.walls: set[tuple[int, int]] = set()
+        self.examined: set[tuple[int, int]] = set()
 
     def advance(self, dx_tiles: int, dy_tiles: int) -> None:
         """Apply a measured displacement. Axis-aligned moves mark every tile
@@ -50,6 +51,16 @@ class WorldTracker:
         """Record the adjacent tile in direction (dx, dy) as impassable."""
         self.walls.add((self.x + dx, self.y + dy))
 
+    def mark_examined(self, dx: int, dy: int) -> bool:
+        """Record the faced tile as examined (a dialogue opened there).
+        Returns True when it was ALREADY examined — the same text being
+        re-read, which the loop calls out (session 14: 67 presses on one
+        game console)."""
+        tile = (self.x + dx, self.y + dy)
+        repeated = tile in self.examined
+        self.examined.add(tile)
+        return repeated
+
     def mark_screen_walls(self, screen_cells: set[tuple[int, int]]) -> None:
         """Pre-mark screen-grid (col, row) cells as impassable — mechanically
         detected out-of-bounds void from the capture layer, so the map shows
@@ -67,8 +78,8 @@ class WorldTracker:
 
     def render_screen_map(self) -> str:
         """The visible 15x10 window of this room's discovered tiles, aligned
-        with the prompt grid: P = player (H5), # = bumped wall, . = walked,
-        ? = never visited."""
+        with the prompt grid: P = player (H5), o = already examined,
+        # = blocked (bumped wall or void), . = walked, ? = never visited."""
         lines = ["   " + COLUMN_LABELS]
         for row in range(GRID_ROWS):
             cells = []
@@ -77,6 +88,8 @@ class WorldTracker:
                 world_y = self.y + row - PLAYER_SCREEN_ROW
                 if (col, row) == (PLAYER_SCREEN_COL, PLAYER_SCREEN_ROW):
                     cells.append("P")
+                elif (world_x, world_y) in self.examined:
+                    cells.append("o")
                 elif (world_x, world_y) in self.walls:
                     cells.append("#")
                 elif (world_x, world_y) in self.visited:

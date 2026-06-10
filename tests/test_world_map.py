@@ -43,14 +43,23 @@ class TestTracking:
         assert (-5, -4) in t.walls                # A1 → (2+0-7, 0+0-4)
         assert (2, 1) in t.walls                  # H6 → (2+7-7, 0+5-4)
 
+    def test_mark_examined_reports_repeats(self):
+        t = WorldTracker()
+        assert t.mark_examined(0, -1) is False     # first look at the tile above
+        assert t.mark_examined(0, -1) is True      # session 14: the NES, again
+        t.advance(1, 0)
+        assert t.mark_examined(-1, -1) is True     # same world tile, new angle
+
     def test_enter_new_room_resets_map(self):
         t = WorldTracker()
         t.advance(2, 0)
         t.mark_wall(1, 0)
+        t.mark_examined(0, -1)
         assert t.enter_new_room() == 2
         assert (t.x, t.y) == (0, 0)
         assert t.visited == {(0, 0)}
         assert t.walls == set()
+        assert t.examined == set()
         assert t.room_no == 2
 
 
@@ -73,3 +82,9 @@ class TestRender:
         rendered = WorldTracker().render_screen_map()
         assert row(rendered, 1) == "?" * 15
         assert len(rendered.splitlines()) == 11     # header + 10 rows
+
+    def test_examined_renders_o_and_wins_over_wall(self):
+        t = WorldTracker()
+        t.mark_wall(0, -1)            # the object blocks walking
+        t.mark_examined(0, -1)        # and has been examined
+        assert row(t.render_screen_map(), 4)[7] == "o"   # H4, above the player

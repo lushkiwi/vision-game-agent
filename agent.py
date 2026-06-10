@@ -42,6 +42,13 @@ _MOVE_DELTAS = {
     AgentAction.MOVE_UP: (0, -1), AgentAction.MOVE_DOWN: (0, 1),
 }
 
+# any directional action leaves the player facing that way
+_FACING_DELTAS = {
+    **_MOVE_DELTAS,
+    AgentAction.FACE_RIGHT: (1, 0), AgentAction.FACE_LEFT: (-1, 0),
+    AgentAction.FACE_UP: (0, -1), AgentAction.FACE_DOWN: (0, 1),
+}
+
 
 def _single_move_direction(actions) -> tuple[int, int] | None:
     """The one direction a batch's MOVEs walk, or None when its MOVEs
@@ -154,6 +161,7 @@ class Agent:
         self._last_summary = None      # previous step's executed actions
         self._last_actions = []        # previous step's ActionCommands
         self._last_box_open = False    # dialogue box state last step
+        self._facing = None            # direction of the last MOVE/FACE executed
         self.world = WorldTracker()    # dead-reckoned per-room map
         self._frozen = FrozenFrameWatchdog()   # §6 watchdog 3
         if session_header is not None:
@@ -231,6 +239,18 @@ class Agent:
             if void_cells and len(void_cells) <= VOID_FADE_MAX_CELLS:
                 self.world.mark_screen_walls(void_cells)
 
+        # Examined-object bookkeeping: a box that JUST opened after a PRESS_A
+        # was an examination of the faced tile. Re-opening one is the same
+        # text again — assert it (session 14: 67 presses on one console; every
+        # press opened REAL text, so no other assertion could fire).
+        re_examined = False
+        if (box_open and not self._last_box_open and self._facing is not None
+                and any(c.action is AgentAction.PRESS_A
+                        for c in self._last_actions)):
+            re_examined = self.world.mark_examined(*self._facing)
+            if self.lifecycle is not None:
+                self.lifecycle.note_interaction(repeated=re_examined)
+
         if box_open:
             feedback = (
                 "A DIALOGUE/TEXT BOX IS OPEN at the bottom of the screen — "
@@ -238,6 +258,13 @@ class Agent:
                 "PRESS_B speeds it up or declines. Ignore any pixel-change "
                 "numbers this turn; they reflect the box, not walking."
             )
+            if re_examined:
+                feedback += (
+                    " NOTE: this is the SAME object or person you ALREADY "
+                    "examined on this exact spot — its text just repeats. "
+                    "Close it, then LEAVE; examining it again will never "
+                    "progress your goal."
+                )
         elif ui_open:
             feedback = (
                 "A MENU OR UI PANEL IS OPEN on screen — navigate it with the "
@@ -341,6 +368,9 @@ class Agent:
         self._last_summary = summary
         self._last_actions = result.response.actions
         self._last_box_open = box_open
+        for command in result.response.actions:
+            if command.action in _FACING_DELTAS:
+                self._facing = _FACING_DELTAS[command.action]
 
         record = {
             "type": "step",

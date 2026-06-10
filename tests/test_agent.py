@@ -324,6 +324,48 @@ class TestScrollIntegration:
         assert [r["trigger"] for r in planner_records] == ["movement_stuck"]
         assert "without moving" in agent.planner.contexts[0]
 
+    FACE_A_REPLY = json.dumps({
+        "observation": "A console at H4.", "reasoning": "Examine it.",
+        "scratchpad_update": None,
+        "actions": [{"action": "FACE_UP", "repeat": 1},
+                    {"action": "PRESS_A", "repeat": 1}],
+    })
+    A_REPLY = json.dumps({
+        "observation": "Text box open.", "reasoning": "Advance it.",
+        "scratchpad_update": None,
+        "actions": [{"action": "PRESS_A", "repeat": 1}],
+    })
+
+    def test_re_examined_object_gets_same_text_assertion(self, tmp_path):
+        # session 14: 67 A-presses on the NES — every press opened a REAL
+        # dialogue, so no existing assertion fired. Re-opening text on an
+        # already-examined tile must now be called out.
+        from core.goals import GoalLifecycle
+        clean = window(patterned_world(), 5, 5)
+        boxed = clean.copy()
+        boxed.paste(Image.new("RGB", (216, 34), (248, 248, 248)), (12, 118))
+        client = FakeChatClient(
+            [self.FACE_A_REPLY, self.A_REPLY, self.FACE_A_REPLY, self.A_REPLY])
+        agent = Agent(
+            settings=Settings(),
+            capture=SequenceCapture([clean, boxed, clean, boxed]),
+            input_backend=FakeInput(), client=client,
+            scratchpad=Scratchpad(tmp_path / "pad.md"),
+            run_dir=tmp_path / "run",
+            lifecycle=GoalLifecycle(),
+        )
+        for n in range(1, 5):
+            asyncio.run(agent.step(n))
+        second_user = client.seen_messages[1][-1]["content"]
+        fourth_user = client.seen_messages[3][-1]["content"]
+        assert "ALREADY examined" not in second_user      # first look is fine
+        assert "DIALOGUE/TEXT BOX IS OPEN" in fourth_user
+        assert "ALREADY examined" in fourth_user          # the repeat is not
+        assert agent.world.examined == {(0, -1)}
+        assert agent.lifecycle.interaction_streak == 1
+        rendered = agent.world.render_screen_map()
+        assert rendered.splitlines()[4][3 + 7] == "o"     # H4 above the player
+
     def test_void_band_premarks_walls_in_map(self, tmp_path):
         # session 13: the agent ground into corners next to out-of-bounds
         # void — black tiles are mechanically detectable and must appear in

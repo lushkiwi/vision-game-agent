@@ -135,9 +135,11 @@ def build_prompt(frame: Image.Image, scratchpad_md: str,
     if map_memory:
         parts.append(
             "MAP MEMORY — this room's tiles, aligned to the screen grid "
-            "(P = you at H5, # = blocked: a wall you bumped into or "
-            "out-of-bounds void, . = a tile you have walked, ? = never "
-            "visited — unknown, NOT necessarily blocked):\n" + map_memory
+            "(P = you at H5, o = an object/person you ALREADY examined — "
+            "pressing A there repeats the same text, # = blocked: a wall "
+            "you bumped into or out-of-bounds void, . = a tile you have "
+            "walked, ? = never visited — unknown, NOT necessarily "
+            "blocked):\n" + map_memory
         )
     if feedback:
         parts.append(f"MOVEMENT FEEDBACK: {feedback}")

@@ -7,6 +7,7 @@ from PIL import Image
 from core.goals import (
     BLOCKED_STUCK_STEPS,
     BUDGET_DEFAULT,
+    INTERACTION_LOOP_REPEATS,
     BUDGET_MAX,
     BUDGET_MIN,
     MIN_GOAL_STEPS,
@@ -132,6 +133,40 @@ class TestMovementStuck:
         context = GoalLifecycle().trigger_context(PlanTrigger.MOVEMENT_STUCK)
         assert "without moving" in context
         assert "single tile" in context
+
+
+class TestInteractionLoop:
+    def test_streak_builds_on_repeated_examinations(self):
+        lc = GoalLifecycle()
+        lc.note_interaction(repeated=True)
+        lc.note_interaction(repeated=True)
+        assert lc.interaction_streak == 2
+        lc.note_interaction(repeated=False)    # a NEW object resets
+        assert lc.interaction_streak == 0
+
+    def test_movement_resets_interaction_streak(self):
+        lc = GoalLifecycle()
+        lc.note_interaction(repeated=True)
+        lc.note_movement(attempted=True, moved=True)
+        assert lc.interaction_streak == 0
+
+    def test_trigger_after_repeated_examinations(self):
+        # session 14: 67 A-presses on the NES, no escalation ever fired
+        lc = GoalLifecycle()
+        trigger = None
+        for _ in range(INTERACTION_LOOP_REPEATS):
+            lc.note_interaction(repeated=True)
+            trigger = lc.after_step("in_progress")
+        for _ in range(MIN_GOAL_STEPS - INTERACTION_LOOP_REPEATS):
+            trigger = lc.after_step("in_progress")
+        assert trigger is PlanTrigger.INTERACTION_LOOP
+        assert lc.failures_on_goal == 1
+        assert lc.interaction_streak == 0
+
+    def test_interaction_loop_context_states_the_fact(self):
+        context = GoalLifecycle().trigger_context(PlanTrigger.INTERACTION_LOOP)
+        assert "same" in context.lower()
+        assert "re-examining" in context.lower() or "re-opening" in context.lower()
 
 
 class TestWorldEvent:

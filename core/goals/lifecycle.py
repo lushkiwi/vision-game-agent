@@ -16,6 +16,7 @@ BUDGET_MAX = 80
 BUDGET_DEFAULT = 40
 STALL_FAILURES = 3        # consecutive failures before escalation context
 BLOCKED_STUCK_STEPS = 8   # consecutive blocked MOVE attempts → mechanical stuck
+INTERACTION_LOOP_REPEATS = 3   # re-examinations of one tile → mechanical stuck
 
 
 class PlanTrigger(StrEnum):
@@ -26,6 +27,7 @@ class PlanTrigger(StrEnum):
     BUDGET_EXHAUSTED = "budget_exhausted"
     ROOM_CHANGED = "room_changed"
     MOVEMENT_STUCK = "movement_stuck"
+    INTERACTION_LOOP = "interaction_loop"
 
 
 def clamp_budget(value: int | None) -> int:
@@ -41,11 +43,13 @@ class GoalLifecycle:
     budget: int = BUDGET_DEFAULT
     failures_on_goal: int = 0     # consecutive stuck/budget events on the same goal
     blocked_streak: int = 0       # consecutive MOVE attempts with zero displacement
+    interaction_streak: int = 0   # consecutive re-examinations of one tile
 
     def begin_goal(self, suggested_budget: int | None, *, same_goal: bool) -> None:
         self.budget = clamp_budget(suggested_budget)
         self.steps_on_goal = 0
         self.blocked_streak = 0
+        self.interaction_streak = 0
         if not same_goal:
             self.failures_on_goal = 0
 
@@ -53,11 +57,20 @@ class GoalLifecycle:
         """Loop-fed proprioception: the actor never self-reports stuck
         (sessions 7-12: goal_status stayed in_progress through 44 blocked
         steps), so the loop counts blocked MOVE attempts mechanically.
-        Interaction-only steps neither build nor reset the streak."""
+        Interaction-only steps neither build nor reset the streak; any real
+        displacement also breaks an interaction loop."""
         if moved:
             self.blocked_streak = 0
+            self.interaction_streak = 0
         elif attempted:
             self.blocked_streak += 1
+
+    def note_interaction(self, *, repeated: bool) -> None:
+        """Loop-fed: the actor re-opened a dialogue on an ALREADY-examined
+        tile (session 14: 67 A-presses on one game console — every press
+        opened real text, so neither the blocked streak nor the fruitless-A
+        assertion could fire). A new object resets the streak."""
+        self.interaction_streak = self.interaction_streak + 1 if repeated else 0
 
     def after_step(self, goal_status: str) -> PlanTrigger | None:
         """Called once per actor step; returns a trigger when the planner
@@ -73,6 +86,11 @@ class GoalLifecycle:
             self.failures_on_goal += 1
             self.blocked_streak = 0
             return PlanTrigger.MOVEMENT_STUCK
+        if (self.interaction_streak >= INTERACTION_LOOP_REPEATS
+                and self.steps_on_goal >= MIN_GOAL_STEPS):
+            self.failures_on_goal += 1
+            self.interaction_streak = 0
+            return PlanTrigger.INTERACTION_LOOP
         if self.steps_on_goal >= self.budget:
             self.failures_on_goal += 1
             return PlanTrigger.BUDGET_EXHAUSTED
@@ -107,6 +125,12 @@ class GoalLifecycle:
                     "steps without moving a single tile — it is walled in, "
                     "or pursuing something that is not actually on screen. "
                     "The Current Goal is not progressing from here.")
+        elif trigger is PlanTrigger.INTERACTION_LOOP:
+            base = ("The agent keeps re-opening the SAME dialogue on the "
+                    "same tile — it is re-examining one object or person "
+                    "over and over instead of progressing. Whatever it "
+                    "believes that thing is, examining it again will not "
+                    "advance the Current Goal.")
         elif trigger is PlanTrigger.GOAL_STUCK:
             base = "The actor reports it is STUCK on the Current Goal."
         else:
