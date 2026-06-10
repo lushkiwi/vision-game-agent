@@ -73,6 +73,17 @@ class TestSystemPrompt:
         assert "column" in SYSTEM_PROMPT.lower()
         assert "row" in SYSTEM_PROMPT.lower()
 
+    def test_goal_status_documented(self):
+        # spec §2.2: complete only with visible evidence; stuck ≠ one blocked step
+        assert '"goal_status"' in SYSTEM_PROMPT
+        assert '"complete"' in SYSTEM_PROMPT
+        assert '"stuck"' in SYSTEM_PROMPT
+        assert "evidence" in SYSTEM_PROMPT.lower()
+
+    def test_response_format_includes_goal_status(self):
+        format_part = SYSTEM_PROMPT.split("RESPONSE FORMAT")[1]
+        assert "goal_status" in format_part
+
 
 class TestBuildPrompt:
     def test_message_roles_and_system_content(self):

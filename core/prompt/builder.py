@@ -71,16 +71,21 @@ TACTICS:
 - When the directions toward your target keep failing, systematically try the remaining directions — including ones that feel AWAY from the target. Stair and door entries often require a sidestep or an approach from the far side.
 - A MOVEMENT FEEDBACK line may report how much of the screen changed after your last actions: roughly 15%+ per tile means you walked; under 2% means you did NOT move (blocked, or you only turned in place). Treat "did NOT move" as proof that direction is impassable from here.
 
+GOAL STATUS — set "goal_status" every turn:
+- "in_progress": still working on the Current Goal (the default).
+- "complete": the Current Goal is achieved. ONLY claim this when your "observation" describes visible evidence in THIS frame — never from memory or assumption.
+- "stuck": the Current Goal seems unreachable as stated (every direction exhausted, or the situation no longer matches it). A single blocked step is NOT stuck.
+
 SCRATCHPAD UPDATES via "scratchpad_update":
 - null = no change.
 - A plain sentence is appended to your Notes.
 - Include a markdown header "## Current Goal", "## Sub-goal Stack", or "## Notes" to rewrite that whole section.
 
 RESPONSE FORMAT — reply with ONLY one JSON object, no markdown fences, no commentary:
-{{"observation": "<what you see in the frame>", "reasoning": "<why these actions>", "scratchpad_update": null, "actions": [{{"action": "<ACTION>", "repeat": <{REPEAT_MIN}-{REPEAT_MAX}>}}]}}
+{{"observation": "<what you see in the frame>", "reasoning": "<why these actions>", "scratchpad_update": null, "goal_status": "in_progress", "actions": [{{"action": "<ACTION>", "repeat": <{REPEAT_MIN}-{REPEAT_MAX}>}}]}}
 
 Example:
-{{"observation": "Small house interior; an NPC stands directly left of me at G6.", "reasoning": "Face the NPC, then talk to them.", "scratchpad_update": null, "actions": [{{"action": "FACE_LEFT", "repeat": 1}}, {{"action": "PRESS_A", "repeat": 1}}]}}"""
+{{"observation": "Small house interior; an NPC stands directly left of me at G6.", "reasoning": "Face the NPC, then talk to them.", "scratchpad_update": null, "goal_status": "in_progress", "actions": [{{"action": "FACE_LEFT", "repeat": 1}}, {{"action": "PRESS_A", "repeat": 1}}]}}"""
 
 
 _FINAL_INSTRUCTION = (
