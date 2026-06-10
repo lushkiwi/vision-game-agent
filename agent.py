@@ -43,12 +43,13 @@ _MOVE_DELTAS = {
 
 
 def _single_move_direction(actions) -> tuple[int, int] | None:
-    """The one direction a batch walks, or None for mixed/non-MOVE batches —
-    wall inference is only safe when every command pushed the same way."""
-    deltas = {_MOVE_DELTAS.get(c.action) for c in actions}
-    if len(deltas) == 1 and None not in deltas:
-        return deltas.pop()
-    return None
+    """The one direction a batch's MOVEs walk, or None when its MOVEs
+    disagree or there are none. FACE/PRESS contribute zero displacement, so
+    they don't disqualify wall inference — session 12 proved FACE+MOVE+PRESS
+    is the model's dominant batch shape (23 blocked right-attempts marked
+    zero walls when mixed batches were excluded)."""
+    deltas = {_MOVE_DELTAS[c.action] for c in actions if c.action in _MOVE_DELTAS}
+    return deltas.pop() if len(deltas) == 1 else None
 
 
 def _displacement_text(scroll) -> str:
@@ -211,6 +212,14 @@ class Agent:
                 room_changed = True
             else:
                 self._apply_movement(scroll)
+            if self.lifecycle is not None:
+                # a room transition counts as movement; the streak is about
+                # going nowhere, not about staying in one room
+                self.lifecycle.note_movement(
+                    attempted=any(c.action in _MOVE_DELTAS
+                                  for c in self._last_actions),
+                    moved=room_changed or bool(scroll.dx_tiles or scroll.dy_tiles),
+                )
 
         if box_open:
             feedback = (
@@ -251,6 +260,21 @@ class Agent:
                     "direction. Do NOT repeat them; choose a different "
                     "direction or interact instead."
                 )
+
+        # Interaction truth (the SCREEN CHECK pattern, applied to A-presses):
+        # a PRESS_A that opened nothing is mechanically provable — without
+        # this assertion a hallucinated NPC survives indefinitely (session
+        # 12: 23 fruitless A-presses at an empty wall).
+        if (scroll is not None and scroll.matched and self._last_actions
+                and any(c.action is AgentAction.PRESS_A
+                        for c in self._last_actions)):
+            no_effect = (
+                "Your last PRESS_A opened NO dialogue — there is no person, "
+                "sign, or object to interact with where you are facing. If "
+                "you believed an NPC or item was there, it is NOT real; do "
+                "not press A there again."
+            )
+            feedback = f"{feedback} {no_effect}" if feedback else no_effect
 
         if room_changed:
             self.scratchpad.append_milestone(
@@ -365,7 +389,8 @@ class Agent:
         direction = _single_move_direction(self._last_actions)
         if direction is None:
             return
-        expected = sum(c.repeat for c in self._last_actions)
+        expected = sum(c.repeat for c in self._last_actions
+                       if c.action in _MOVE_DELTAS)
         walked = abs(scroll.dx_tiles) + abs(scroll.dy_tiles)
         along_axis = (scroll.dx_tiles * direction[0] >= 0
                       and scroll.dy_tiles * direction[1] >= 0)

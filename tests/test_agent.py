@@ -242,6 +242,88 @@ class TestScrollIntegration:
         asyncio.run(agent.step(1))
         assert "MAP MEMORY" not in client.seen_messages[0][-1]["content"]
 
+    MIXED_REPLY = json.dumps({
+        "observation": "An NPC stands at I6.",
+        "reasoning": "Face it and talk.",
+        "scratchpad_update": None,
+        "actions": [{"action": "FACE_RIGHT", "repeat": 1},
+                    {"action": "MOVE_RIGHT", "repeat": 2},
+                    {"action": "PRESS_A", "repeat": 1}],
+    })
+
+    def test_blocked_mixed_batch_still_marks_wall(self, tmp_path):
+        # session 12: FACE+MOVE+PRESS is the model's dominant batch shape —
+        # 23 blocked right-attempts marked zero walls because FACE/PRESS
+        # disqualified the batch from wall inference
+        frame = window(patterned_world(), 5, 5)
+        agent, _ = self.make_sequence_agent(
+            tmp_path, [frame, frame], replies=[self.MIXED_REPLY])
+        asyncio.run(agent.run(max_steps=2))
+        assert (1, 0) in agent.world.walls
+
+    def test_fruitless_a_press_gets_no_object_assertion(self, tmp_path):
+        # session 12: 23 A-presses at an empty wall went unchallenged — the
+        # harness knows no dialogue opened and must say so
+        frame = window(patterned_world(), 5, 5)
+        agent, client = self.make_sequence_agent(
+            tmp_path, [frame, frame], replies=[self.MIXED_REPLY])
+        asyncio.run(agent.run(max_steps=2))
+        second_user = client.seen_messages[1][-1]["content"]
+        assert "opened NO dialogue" in second_user
+        assert "NOT real" in second_user
+
+    def test_a_press_that_opens_dialogue_gets_no_assertion(self, tmp_path):
+        # a real dialogue box on the next frame routes to the box branch
+        frame = window(patterned_world(), 5, 5)
+        boxed = frame.copy()
+        boxed.paste(Image.new("RGB", (216, 34), (248, 248, 248)), (12, 118))
+        agent, client = self.make_sequence_agent(
+            tmp_path, [frame, boxed], replies=[self.MIXED_REPLY])
+        asyncio.run(agent.run(max_steps=2))
+        second_user = client.seen_messages[1][-1]["content"]
+        assert "DIALOGUE/TEXT BOX IS OPEN" in second_user
+        assert "opened NO dialogue" not in second_user
+
+    def test_blocked_loop_consults_planner_mechanically(self, tmp_path):
+        # session 12: 44 blocked steps never escalated — the loop must
+        # detect mechanical stuckness without the actor self-reporting
+        from core.goals import PlanOutcome
+        from core.llm import ChatResult
+        from core.llm.schema import planner_fallback
+
+        class FakePlanner:
+            def __init__(self):
+                self.contexts = []
+
+            def note_observation(self, text):
+                pass
+
+            def plan(self, frame, context, *, completed, step_no):
+                self.contexts.append(context)
+                return PlanOutcome(goal="g", goal_changed=False, budget=40,
+                                   milestone_note=None,
+                                   chat=ChatResult(planner_fallback(), "", 0, []))
+
+        frame = window(patterned_world(), 5, 5)
+        client = FakeChatClient([VALID_REPLY])
+        agent = Agent(
+            settings=Settings(),
+            capture=SequenceCapture([frame]),
+            input_backend=FakeInput(), client=client,
+            scratchpad=Scratchpad(tmp_path / "pad.md"),
+            run_dir=tmp_path / "run",
+            planner=FakePlanner(), lifecycle=GoalLifecycle(),
+        )
+        agent.scratchpad.set_goal("seeded goal")
+        asyncio.run(agent.run(max_steps=10))
+        planner_records = [
+            json.loads(l) for l in
+            (tmp_path / "run" / "trace.jsonl").read_text().splitlines()
+            if json.loads(l)["type"] == "planner"
+        ]
+        assert [r["trigger"] for r in planner_records] == ["movement_stuck"]
+        assert "without moving" in agent.planner.contexts[0]
+
     def test_room_change_consults_planner_after_hysteresis(self, tmp_path):
         from core.goals import PlanOutcome
         from core.llm import ChatResult
@@ -619,7 +701,14 @@ class TestGoalFlow:
         assert any("timed out" in e for e in planner_rec["validation_errors"])
 
     def test_budget_exhaustion_consults_planner(self, tmp_path):
-        replies = [VALID_REPLY] * BUDGET_MIN + [PLANNER_REPLY]
+        # WAIT replies: a MOVE reply on frozen frames would now (correctly)
+        # fire MOVEMENT_STUCK at step 9, before the budget runs out
+        wait_reply = json.dumps({
+            "observation": "Waiting.", "reasoning": "r",
+            "scratchpad_update": None,
+            "actions": [{"action": "WAIT", "repeat": 1}],
+        })
+        replies = [wait_reply] * BUDGET_MIN + [PLANNER_REPLY]
         client = FakeChatClient(replies)
         agent, _ = make_goal_agent(
             tmp_path, client, lifecycle=GoalLifecycle(budget=BUDGET_MIN))

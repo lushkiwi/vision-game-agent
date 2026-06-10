@@ -53,6 +53,13 @@ GRID_CELL_RE = re.compile(r"\b[A-O](?:10|[1-9])\b")
 SCREEN_DIRECTION_RE = re.compile(
     r"\b(?:top|bottom|upper|lower)[ -](?:left|right)\b", re.IGNORECASE
 )
+# session 12: "Talk to the professor" — a role TITLE, not a name — locked the
+# actor's perception into a laboratory misread for 70 steps. Titles leak
+# exactly like names; the prompt rule alone does not hold, so lint them.
+ROLE_ENTITY_RE = re.compile(
+    r"\b(?:professor|prof|oak|rival|mom|mother|dad|nurse|gym\s+leader)\b",
+    re.IGNORECASE,
+)
 
 
 class PlannerResponse(BaseModel):
@@ -71,6 +78,13 @@ class PlannerResponse(BaseModel):
                 "grid coordinates (like F3) and no screen directions (like "
                 "top-right) — describe WHAT should be true, not WHERE things "
                 "appear on screen"
+            )
+        if ROLE_ENTITY_RE.search(value):
+            raise ValueError(
+                "next_goal must not reference people by name or role "
+                "(professor, rival, Mom) — people-words collapse the actor's "
+                "perception into its priors; state the neutral, verifiable "
+                "END-STATE instead, e.g. 'A starter Pokémon is in your party'"
             )
         return value
 

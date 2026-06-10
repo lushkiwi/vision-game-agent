@@ -5,6 +5,7 @@ import json
 from PIL import Image
 
 from core.goals import (
+    BLOCKED_STUCK_STEPS,
     BUDGET_DEFAULT,
     BUDGET_MAX,
     BUDGET_MIN,
@@ -90,6 +91,47 @@ class TestTriggerContext:
         lc = GoalLifecycle()
         for trigger in PlanTrigger:
             assert lc.trigger_context(trigger)
+
+
+class TestMovementStuck:
+    def test_streak_builds_only_on_blocked_attempts(self):
+        lc = GoalLifecycle()
+        lc.note_movement(attempted=True, moved=False)
+        lc.note_movement(attempted=False, moved=False)   # interaction-only step
+        assert lc.blocked_streak == 1
+        lc.note_movement(attempted=True, moved=True)
+        assert lc.blocked_streak == 0
+
+    def test_trigger_after_consecutive_blocked_steps(self):
+        lc = GoalLifecycle()
+        trigger = None
+        for _ in range(BLOCKED_STUCK_STEPS):
+            lc.note_movement(attempted=True, moved=False)
+            trigger = lc.after_step("in_progress")
+        assert trigger is PlanTrigger.MOVEMENT_STUCK
+        assert lc.failures_on_goal == 1
+        assert lc.blocked_streak == 0          # cleared so it doesn't re-fire
+
+    def test_hysteresis_still_applies(self):
+        # a streak built before MIN_GOAL_STEPS cannot fire early
+        lc = GoalLifecycle()
+        for _ in range(BLOCKED_STUCK_STEPS):
+            lc.note_movement(attempted=True, moved=False)
+        for _ in range(MIN_GOAL_STEPS - 1):
+            assert lc.after_step("in_progress") is None
+        assert lc.after_step("in_progress") is PlanTrigger.MOVEMENT_STUCK
+
+    def test_begin_goal_resets_streak(self):
+        lc = GoalLifecycle()
+        for _ in range(3):
+            lc.note_movement(attempted=True, moved=False)
+        lc.begin_goal(40, same_goal=False)
+        assert lc.blocked_streak == 0
+
+    def test_movement_stuck_context_states_the_fact(self):
+        context = GoalLifecycle().trigger_context(PlanTrigger.MOVEMENT_STUCK)
+        assert "without moving" in context
+        assert "single tile" in context
 
 
 class TestWorldEvent:

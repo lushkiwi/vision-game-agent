@@ -15,6 +15,7 @@ BUDGET_MIN = 10
 BUDGET_MAX = 80
 BUDGET_DEFAULT = 40
 STALL_FAILURES = 3        # consecutive failures before escalation context
+BLOCKED_STUCK_STEPS = 8   # consecutive blocked MOVE attempts → mechanical stuck
 
 
 class PlanTrigger(StrEnum):
@@ -24,6 +25,7 @@ class PlanTrigger(StrEnum):
     GOAL_STUCK = "goal_stuck"
     BUDGET_EXHAUSTED = "budget_exhausted"
     ROOM_CHANGED = "room_changed"
+    MOVEMENT_STUCK = "movement_stuck"
 
 
 def clamp_budget(value: int | None) -> int:
@@ -38,12 +40,24 @@ class GoalLifecycle:
     steps_on_goal: int = 0
     budget: int = BUDGET_DEFAULT
     failures_on_goal: int = 0     # consecutive stuck/budget events on the same goal
+    blocked_streak: int = 0       # consecutive MOVE attempts with zero displacement
 
     def begin_goal(self, suggested_budget: int | None, *, same_goal: bool) -> None:
         self.budget = clamp_budget(suggested_budget)
         self.steps_on_goal = 0
+        self.blocked_streak = 0
         if not same_goal:
             self.failures_on_goal = 0
+
+    def note_movement(self, *, attempted: bool, moved: bool) -> None:
+        """Loop-fed proprioception: the actor never self-reports stuck
+        (sessions 7-12: goal_status stayed in_progress through 44 blocked
+        steps), so the loop counts blocked MOVE attempts mechanically.
+        Interaction-only steps neither build nor reset the streak."""
+        if moved:
+            self.blocked_streak = 0
+        elif attempted:
+            self.blocked_streak += 1
 
     def after_step(self, goal_status: str) -> PlanTrigger | None:
         """Called once per actor step; returns a trigger when the planner
@@ -54,6 +68,11 @@ class GoalLifecycle:
         if goal_status == "stuck" and self.steps_on_goal >= MIN_GOAL_STEPS:
             self.failures_on_goal += 1
             return PlanTrigger.GOAL_STUCK
+        if (self.blocked_streak >= BLOCKED_STUCK_STEPS
+                and self.steps_on_goal >= MIN_GOAL_STEPS):
+            self.failures_on_goal += 1
+            self.blocked_streak = 0
+            return PlanTrigger.MOVEMENT_STUCK
         if self.steps_on_goal >= self.budget:
             self.failures_on_goal += 1
             return PlanTrigger.BUDGET_EXHAUSTED
@@ -83,10 +102,16 @@ class GoalLifecycle:
                     "new room/area (or a battle or cutscene started). Decide "
                     "whether the Current Goal is now complete; if it is, record "
                     "it in milestone_note and set the next goal.")
-        base = ("The actor reports it is STUCK on the Current Goal."
-                if trigger is PlanTrigger.GOAL_STUCK
-                else f"The Current Goal used its whole {self.budget}-step "
-                     "budget without completing.")
+        if trigger is PlanTrigger.MOVEMENT_STUCK:
+            base = ("The agent has attempted to walk for many consecutive "
+                    "steps without moving a single tile — it is walled in, "
+                    "or pursuing something that is not actually on screen. "
+                    "The Current Goal is not progressing from here.")
+        elif trigger is PlanTrigger.GOAL_STUCK:
+            base = "The actor reports it is STUCK on the Current Goal."
+        else:
+            base = (f"The Current Goal used its whole {self.budget}-step "
+                    "budget without completing.")
         if self.failures_on_goal >= STALL_FAILURES:
             base += (f" This goal has now failed {self.failures_on_goal} "
                      "consecutive times — choose a different approach or a "

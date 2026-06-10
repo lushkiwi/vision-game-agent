@@ -652,6 +652,15 @@ class TestPlannerResponse:
         self._make(next_goal="You are standing outside the house")
         self._make(next_goal="A starter Pokémon is in your party")
 
+    def test_lint_rejects_role_entities(self):
+        # session 12: "Talk to the professor" locked the actor into a
+        # laboratory misread for 70 steps — role titles leak like names do
+        for phrase in ("Talk to the professor", "Find Prof. Oak",
+                       "Defeat your rival", "Talk to Mom downstairs",
+                       "Challenge the gym leader"):
+            with pytest.raises(ValidationError):
+                self._make(next_goal=phrase)
+
     def test_empty_next_goal_means_keep_current(self):
         assert self._make(next_goal="").next_goal == ""
 
