@@ -349,6 +349,7 @@ def main(argv=None) -> int:
         run_dir = settings.runs_dir / f"agent_{datetime.now():%Y%m%d_%H%M%S}"
 
     scratchpad = Scratchpad(args.scratchpad)
+    # --goal beats a --resume'd goal on purpose: an explicit flag is an override
     if args.goal:
         scratchpad.set_goal(args.goal)
 

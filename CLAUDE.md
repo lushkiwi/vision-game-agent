@@ -16,10 +16,12 @@ vision-game-agent/
 │   ├── input/            # AgentAction/GBAButton enums, ACTION_TIMING, OS key injection (macOS done)
 │   ├── llm/              # OpenAI-compat client (payload_format knob), §4.3 parse pipeline, §4.4 retry loop
 │   ├── memory/           # Scratchpad: Current Goal / Sub-goal Stack / Notes / Recent Steps ring buffer
-│   └── prompt/           # System prompt (action vocab from enum, NAVIGATION PROCEDURE), build_prompt
+│   ├── prompt/           # System prompt (action vocab from enum, NAVIGATION PROCEDURE), planner prompt (zero story facts), build_prompt
+│   ├── goals/            # GoalLifecycle (budgets/hysteresis/stall), Planner orchestrator, trace report
+│   └── runner/           # CheckpointManager + restore, supervised_run watchdogs, relaunch
 ├── config/               # Settings loader (AGENT_*), keymap.toml, game_knowledge.md (content, not code)
-├── tests/                # 129 green, TDD-first, CI-safe (no emulator/LLM; httpx.MockTransport + fakes)
-├── scripts/              # verify_capture / verify_input / verify_roundtrip / verify_agent_vision (live)
+├── tests/                # 227 green, TDD-first, CI-safe (no emulator/LLM; httpx.MockTransport + fakes)
+├── scripts/              # verify_capture / verify_input / verify_roundtrip / verify_agent_vision / verify_planner / verify_checkpoint / report_run (live)
 ├── runs/                 # Per-session trace.jsonl flight recorder + step PNGs (§4.5) — replayable
 ├── agent.py              # Orchestration loop + CLI; load_game_knowledge(); asyncio only for LLM timeout
 ├── ARCHITECTURE.md       # Approved Phase 1 design spec (§ references in code point here)
