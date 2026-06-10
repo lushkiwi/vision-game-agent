@@ -91,6 +91,18 @@ class TestSystemPrompt:
         assert '"## Sub-goal Stack"' not in section
         assert '"## Notes"' in section
 
+    def test_observation_discipline_present(self):
+        # session 7: goal entities (Professor Oak) leaked into perception —
+        # the actor narrated a lab + starter menu while standing in the bedroom
+        assert "OBSERVATION DISCIPLINE" in SYSTEM_PROMPT
+        assert "FORBIDDEN" in SYSTEM_PROMPT
+        assert "SCREEN CHECK" in SYSTEM_PROMPT
+
+    def test_observation_forbids_goal_entities(self):
+        section = SYSTEM_PROMPT.split("OBSERVATION DISCIPLINE")[1].split("NAVIGATION")[0]
+        assert "goal" in section.lower()
+        assert "visibly" in section.lower() or "visible" in section.lower()
+
 
 class TestBuildPrompt:
     def test_message_roles_and_system_content(self):

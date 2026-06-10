@@ -40,6 +40,12 @@ TILE_STEP_RATIO = 0.15    # above this: at least one real tile was walked
 FROZEN_RATIO = 0.001
 FROZEN_STEPS = 10
 
+SCREEN_CHECK_LINE = (
+    "SCREEN CHECK: no dialogue box and no menu is open on this screen. "
+    "If you believe you see a menu or dialogue, it is NOT real — trust "
+    "this check."
+)
+
 
 def _excerpt(text: str, limit: int = OBSERVATION_NOTE_CHARS) -> str:
     """Single-line excerpt truncated at a word boundary, not mid-sentence."""
@@ -176,12 +182,7 @@ class Agent:
         # Perception-anchoring: when neither box nor UI is open, assert absence
         # to override the model's imagination. Rendered outside the MOVEMENT
         # FEEDBACK header so it appears even on the first step (no prev frame).
-        _SCREEN_CHECK = (
-            "SCREEN CHECK: no dialogue box and no menu is open on this screen. "
-            "If you believe you see a menu or dialogue, it is NOT real — trust "
-            "this check."
-        )
-        screen_check = None if (box_open or ui_open) else _SCREEN_CHECK
+        screen_check = None if (box_open or ui_open) else SCREEN_CHECK_LINE
 
         # prompt → infer (asyncio purely for timeout/cancellation, §8 note 4)
         messages, images = build_prompt(

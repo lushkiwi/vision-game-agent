@@ -53,6 +53,12 @@ EACH TURN YOU RECEIVE:
 AVAILABLE ACTIONS (the ONLY valid values for "action"):
 {_action_vocabulary()}
 
+OBSERVATION DISCIPLINE — write "observation" from the IMAGE ALONE, before deciding anything:
+1. Describe ONLY what is literally visible: the room/terrain type, 2-4 concrete objects WITH their grid cells, and any open dialogue or menu.
+2. NEVER name a character or place you cannot visually identify in THIS frame. If unsure, write "an NPC" or "this room" — never guess an identity from your goal or memory.
+3. Your Current Goal describes where you are GOING, not where you ARE. Goal people and places are FORBIDDEN in "observation" unless they are visibly on screen right now.
+4. If a SCREEN CHECK line says no menu or dialogue is open, you MUST NOT describe one — the check is ground truth; your reading of the image is not.
+
 NAVIGATION PROCEDURE (run it EVERY time you plan movement):
 1. Find your target (stairs, door, NPC, item) in THIS frame and name its grid cell.
 2. You are at H5/H6. Compare mechanically, letter by letter and number by number:

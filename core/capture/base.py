@@ -75,6 +75,7 @@ TEXT_BOX_MIN_WHITE_FRACTION = 0.5
 #   no-UI bedroom frames   → 1.7–6.3% @ luma ≥ 220 (bedsheets, windows)
 #   dialogue/menu frames   → 22–25% @ luma ≥ 220
 # Threshold at 10% sits comfortably above ambient and well below any real UI.
+# Note: small yes/no popups (~4-6% of frame) fall below this threshold — FireRed always pairs them with an open dialogue band, which detect_text_box catches first.
 UI_WHITE_LUMA = 220
 UI_WHITE_FRACTION = 0.10
 
