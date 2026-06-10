@@ -21,7 +21,7 @@ from pathlib import Path
 from config import Settings, load_settings
 from core.capture import create_capture, detect_text_box, detect_ui_overlay, frame_change_ratio
 from core.goals import GoalLifecycle, Planner, PlanTrigger
-from core.runner import CheckpointManager, EmulatorFrozenError, restore, supervised_run
+from core.runner import CheckpointManager, FrozenFrameWatchdog, restore, supervised_run
 from core.input import create_input
 from core.llm import ChatResult, LLMClient, LLMConfig, chat_with_retry, fallback_response
 from core.llm.parse import MAX_ATTEMPTS
@@ -34,11 +34,6 @@ OBSERVATION_NOTE_CHARS = 100  # observation excerpt kept in the step ring buffer
 # one-tile step with camera scroll ≈ 30-44%.
 BLOCKED_RATIO = 0.015     # below this after a MOVE_*: the player did not move
 TILE_STEP_RATIO = 0.15    # above this: at least one real tile was walked
-
-# spec §6 watchdog 3: 10 consecutive <0.1% diffs with no dialogue box open
-# means the emulator is presumed hung (a live game always animates a little).
-FROZEN_RATIO = 0.001
-FROZEN_STEPS = 10
 
 SCREEN_CHECK_LINE = (
     "SCREEN CHECK: no dialogue box and no menu is open on this screen. "
@@ -94,7 +89,7 @@ class Agent:
         self._last_viewport = None     # previous step's 240x160 frame
         self._last_summary = None      # previous step's executed actions
         self._last_box_open = False    # dialogue box state last step
-        self._frozen_steps = 0         # consecutive <FROZEN_RATIO frames (§6 watchdog 3)
+        self._frozen = FrozenFrameWatchdog()   # §6 watchdog 3
 
     @staticmethod
     def _now_iso() -> str:
@@ -133,16 +128,7 @@ class Agent:
             frame_change = round(
                 frame_change_ratio(self._last_viewport, viewport), 4
             )
-        if box_open or ui_open or frame_change is None or frame_change >= FROZEN_RATIO:
-            self._frozen_steps = 0
-        else:
-            self._frozen_steps += 1
-            if self._frozen_steps >= FROZEN_STEPS:
-                self._frozen_steps = 0
-                raise EmulatorFrozenError(
-                    f"{FROZEN_STEPS} consecutive frames changed "
-                    f"<{FROZEN_RATIO:.1%} with no dialogue box open"
-                )
+        self._frozen.observe(frame_change, box_open=box_open, ui_open=ui_open)
 
         if box_open:
             feedback = (

@@ -58,6 +58,46 @@ UNCLOSED_FENCE = f"```json\n{TRUNCATED_JSON}"
 BAD_ENUM_DICT = dict(VALID_DICT, actions=[{"action": "WALK_RIGHT", "repeat": 1}])
 BAD_ENUM_JSON = json.dumps(BAD_ENUM_DICT)
 
+# Bulletproofing corpus: deeply nested arrays, escaped-JSON string values,
+# double-encoded replies, and objects split across lines with trailing
+# whitespace — every malformed shape a small local model produces in the wild.
+
+NESTED_ARRAYS_DICT = dict(
+    VALID_DICT,
+    route_plan=[[["A1", "B2"], ["C3", ["D4", ["E5"]]]], [], [[{"leg": ["F6", []]}]]],
+)
+NESTED_ARRAYS_JSON = json.dumps(NESTED_ARRAYS_DICT)
+
+EMBEDDED_JSON_STRING_DICT = dict(
+    VALID_DICT,
+    observation="Save path is C:\\runs\\",
+    scratchpad_update='sign: {"town": "Pallet", "exits": ["north"], "pos": {"x": 3, "y": [1, 2]}}',
+)
+EMBEDDED_JSON_STRING = json.dumps(EMBEDDED_JSON_STRING_DICT)
+
+# the whole object arrives as ONE JSON string: "{\"observation\": ...}"
+DOUBLE_ENCODED = json.dumps(VALID_JSON)
+
+SPLIT_LINES_JSON = (
+    '{  \n'
+    '  "observation":\t\n'
+    '      "Player centered in bedroom; door visible at J3.",   \n'
+    '  "reasoning":   \n'
+    '      "Walk right twice to reach the door.",\t \n'
+    '  "scratchpad_update":\n'
+    '      null,  \n'
+    '  "actions": [  \n'
+    '      {  \n'
+    '          "action": "MOVE_RIGHT",  \n'
+    '          "repeat":\n'
+    '              2  \n'
+    '      }  \n'
+    '  ]  \n'
+    '}  \n'
+    '   '
+)
+SPLIT_LINES_CRLF = SPLIT_LINES_JSON.replace("\n", "\r\n")
+
 
 # --------------------------------------------------------------------------
 # Schema (§4.2)
@@ -155,6 +195,26 @@ class TestExtractFirstJsonObject:
         with pytest.raises(ParseError):
             extract_first_json_object("I see a bedroom with a rug.")
 
+    def test_deeply_nested_arrays_with_prose(self):
+        text = f"Routing... {NESTED_ARRAYS_JSON} ...end."
+        assert extract_first_json_object(text) == NESTED_ARRAYS_JSON
+
+    def test_brackets_inside_strings_ignored(self):
+        text = '{"a": ["][", "}{"], "b": [1]}'
+        assert extract_first_json_object(text) == text
+
+    def test_escaped_json_string_values(self):
+        text = f"Noting the sign. {EMBEDDED_JSON_STRING} Done."
+        assert extract_first_json_object(text) == EMBEDDED_JSON_STRING
+
+    def test_string_ending_in_escaped_backslash(self):
+        text = '{"observation": "saved to C:\\\\runs\\\\", "x": 1}'
+        assert extract_first_json_object(text) == text
+
+    def test_multiline_object_with_trailing_whitespace(self):
+        extracted = extract_first_json_object(SPLIT_LINES_JSON)
+        assert json.loads(extracted)["actions"][0]["repeat"] == 2
+
 
 class TestParsePipeline:
     def test_happy_path_fenced_with_prose(self):
@@ -184,6 +244,48 @@ class TestParsePipeline:
     def test_non_json_garbage_raises(self):
         with pytest.raises(ParseError):
             parse_agent_response("{not json at all]}")
+
+
+class TestBulletproofCorpus:
+    """Expanded §6 corpus: edge shapes that must parse end-to-end."""
+
+    def test_nested_arrays_fenced_with_prose(self):
+        raw = f"Plan attached.\n```json\n{NESTED_ARRAYS_JSON}\n```\nEnd."
+        response = parse_agent_response(raw)
+        assert response.actions[0].action is AgentAction.MOVE_RIGHT
+
+    def test_escaped_json_string_value_survives(self):
+        response = parse_agent_response(f"Noted. {EMBEDDED_JSON_STRING}")
+        assert response.scratchpad_update.startswith('sign: {"town": "Pallet"')
+        assert response.observation == "Save path is C:\\runs\\"
+
+    def test_double_encoded_object_recovered(self):
+        response = parse_agent_response(DOUBLE_ENCODED)
+        assert response.actions[0].action is AgentAction.MOVE_RIGHT
+        assert response.actions[0].repeat == 2
+
+    def test_double_encoded_fenced_recovered(self):
+        response = parse_agent_response(f"```json\n{DOUBLE_ENCODED}\n```")
+        assert response.actions[0].repeat == 2
+
+    def test_double_encoded_garbage_still_fails(self):
+        # outer string decodes but contains no object → still a ParseError
+        with pytest.raises(ParseError):
+            parse_agent_response(json.dumps("no json in here"))
+
+    def test_leading_quoted_prose_not_mistaken_for_double_encoding(self):
+        # starts with a quote but is NOT one JSON string → normal extraction
+        response = parse_agent_response(f'"On my way!" he said. {VALID_JSON}')
+        assert response.actions[0].repeat == 2
+
+    def test_split_lines_trailing_whitespace(self):
+        response = parse_agent_response(SPLIT_LINES_JSON)
+        assert response.actions[0].repeat == 2
+
+    def test_split_lines_crlf_fenced(self):
+        raw = f"```json\r\n{SPLIT_LINES_CRLF}```"
+        response = parse_agent_response(raw)
+        assert response.actions[0].action is AgentAction.MOVE_RIGHT
 
 
 # --------------------------------------------------------------------------

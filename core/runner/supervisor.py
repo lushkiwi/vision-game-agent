@@ -19,9 +19,44 @@ BACKOFF_INITIAL_S = 30.0
 BACKOFF_MAX_S = 600.0
 BOOT_WAIT_S = 14.0          # mGBA launch → ROM running (live-calibrated)
 
+# spec §6 watchdog 3: 10 consecutive <0.1% diffs with no dialogue box open
+# means the emulator is presumed hung (a live game always animates a little).
+FROZEN_RATIO = 0.001
+FROZEN_STEPS = 10
+
 
 class EmulatorFrozenError(RuntimeError):
     """Consecutive unchanged frames with no dialogue box: presumed hang."""
+
+
+class FrozenFrameWatchdog:
+    """Frozen-frame detector (spec §6 watchdog 3), fed once per step.
+
+    An open dialogue box or UI overlay means the game is waiting on input,
+    not hung, so those frames never accumulate; a missing diff (first step,
+    post-relaunch) resets too. The streak clears after raising so the
+    post-relaunch session counts from zero.
+    """
+
+    def __init__(self, threshold: float = FROZEN_RATIO,
+                 limit: int = FROZEN_STEPS):
+        self.threshold = threshold
+        self.limit = limit
+        self.streak = 0
+
+    def observe(self, frame_change: float | None, *,
+                box_open: bool = False, ui_open: bool = False) -> None:
+        if (box_open or ui_open or frame_change is None
+                or frame_change >= self.threshold):
+            self.streak = 0
+            return
+        self.streak += 1
+        if self.streak >= self.limit:
+            self.streak = 0
+            raise EmulatorFrozenError(
+                f"{self.limit} consecutive frames changed "
+                f"<{self.threshold:.1%} with no dialogue box open"
+            )
 
 
 def relaunch_emulator(settings, input_backend, *,

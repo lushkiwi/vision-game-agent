@@ -12,15 +12,15 @@ Building a cross-platform, vision-based AI game agent designed to autonomously p
 ```text
 vision-game-agent/
 ├── core/
-│   ├── capture/          # Window targeting, 240x160 crop, grid overlay, frame_change_ratio, detect_text_box
-│   ├── input/            # AgentAction/GBAButton enums, ACTION_TIMING, OS key injection (macOS done)
-│   ├── llm/              # OpenAI-compat client (payload_format knob), §4.3 parse pipeline, §4.4 retry loop
+│   ├── capture/          # Window targeting, 240x160 crop, grid overlay, frame_change_ratio, detect_text_box; windows.py = Phase-4 DXGI stub
+│   ├── input/            # AgentAction/GBAButton enums, ACTION_TIMING, OS key injection (macOS done); windows.py = Phase-4 scancode stub
+│   ├── llm/              # OpenAI-compat client (payload_format knob), §4.3 parse pipeline (held at 100% cov), §4.4 retry loop
 │   ├── memory/           # Scratchpad: Current Goal / Sub-goal Stack / Notes / Recent Steps ring buffer
 │   ├── prompt/           # System prompt (action vocab from enum, NAVIGATION PROCEDURE), planner prompt (zero story facts), build_prompt
 │   ├── goals/            # GoalLifecycle (budgets/hysteresis/stall), Planner orchestrator, trace report
-│   └── runner/           # CheckpointManager + restore, supervised_run watchdogs, relaunch
+│   └── runner/           # CheckpointManager + restore, supervised_run watchdogs, FrozenFrameWatchdog, relaunch
 ├── config/               # Settings loader (AGENT_*), keymap.toml, game_knowledge.md (content, not code)
-├── tests/                # 227 green, TDD-first, CI-safe (no emulator/LLM; httpx.MockTransport + fakes)
+├── tests/                # 286 green, TDD-first, CI-safe (no emulator/LLM; httpx.MockTransport + fakes)
 ├── scripts/              # verify_capture / verify_input / verify_roundtrip / verify_agent_vision / verify_planner / verify_checkpoint / report_run (live)
 ├── runs/                 # Per-session trace.jsonl flight recorder + step PNGs (§4.5) — replayable
 ├── agent.py              # Orchestration loop + CLI; load_game_knowledge(); asyncio only for LLM timeout
@@ -29,7 +29,8 @@ vision-game-agent/
 ```
 
 ## Current State (2026-06-10)
-- **Phases 1-3 + Milestone 9 (autonomous goal-setting) COMPLETE.** Phase 2 (OS plumbing) locked & live-verified. Phase 3 (agent brain) shipped through Milestone 9: Planner/Actor split, unattended chassis, and first fully autonomous session (session 7, no `--goal`). **227 unit tests green** (was 129). Repo now under git. Six live sessions logged in `runs/` with full flight-recorder traces.
+- **Phases 1-3 + Milestones 9-11 COMPLETE.** Phase 2 (OS plumbing) locked & live-verified. Phase 3 (agent brain) shipped through Milestone 10: Planner/Actor split, unattended chassis, first fully autonomous session (session 7, no `--goal`), perception-anchoring stack. **286 unit tests green** (was 227). Repo now under git. Six live sessions logged in `runs/` with full flight-recorder traces.
+- **Milestone 11 (2026-06-10): repository hardening** (see progress.md for detail). (1) Parse corpus bulletproofed — nested arrays, escaped-JSON string values, split-lines/CRLF shapes pinned as regressions; one real fix: new §4.3 stage `undouble_encoded_json()` recovers double-encoded replies (the whole object arriving as ONE JSON string broke the brace scanner); `core/llm/parse.py` held at 100% coverage (pytest-cov in requirements.txt). (2) `FrozenFrameWatchdog` extracted from agent.py into `core/runner` (agent delegates via `self._frozen.observe(...)`); the 30s→600s backoff ladder and checkpoint-manifest serialization loop are pinned in `tests/test_runner.py` with a monkeypatched sleep (nothing actually sleeps). (3) Phase 4 baselines: `core/capture/windows.py` (`DXGICapture`) and `core/input/windows.py` (`ScancodeInput`) are NotImplementedError stubs whose docstrings carry the full implementation maps (dxcam Desktop Duplication + PrintWindow fallback; SendInput + KEYEVENTF_SCANCODE with DIK table and extended arrows); factories route win32 per §3.1 with lazy imports, CI-safe on any host.
 - **Model/serving:** oMLX server on `localhost:8000` (oMLX.app), model `gemma-4-12B-it-OptiQ-4bit` pinned in `.env` with a real `LLM_API_KEY` (server 401s without it). `PAYLOAD_FORMAT=raw_b64`. ~5-8s/step. The e4b-8bit model is inadequate (misreads scenes); qat-6bit/mxfp8 variants also hosted.
 - **Run a session:** `.venv/bin/python agent.py --max-steps 30 --scratchpad runs/sessionN_scratchpad.md` (no `--goal` → planner cold-opens; `--resume runs/<dir>` resumes from checkpoint; `--max-wallclock H` hard-stops). One-step live smoke: `scripts/verify_agent_vision.py`. Reset/boot mGBA: launch `mgba "<ROM in ~/Downloads>"` (config sets window size; no `-3` needed), wait ~14s, then START, A, A (2s settles), check frame — if on the CONTINUE screen press A again, then B to clear. Save = player "LLM" on the bedroom rug. mGBA save/load-state hotkeys are bound via `~/.config/mgba/qt.ini` `[shortcutKey]` `quickSave.1=8` / `quickLoad.1=7`; window size is set in `~/.config/mgba/config.ini` `[ports.qt]` `width=720` / `height=480`.
 - **Hard-won agent-design lessons (don't relearn these):**

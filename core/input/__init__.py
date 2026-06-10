@@ -39,10 +39,8 @@ def create_input(settings: Settings | None = None) -> BaseInput:
         from .macos import QuartzInput
         return QuartzInput(settings, keymap, hotkeys)
     if sys.platform == "win32":
-        raise UnsupportedPlatformError(
-            "Windows SendInput/scancode backend is planned but not yet "
-            "implemented (ARCHITECTURE.md §3.2 — M2 ships macOS only)"
-        )
+        from .windows import ScancodeInput
+        return ScancodeInput(settings, keymap, hotkeys)   # Phase 4 stub
     if sys.platform.startswith("linux"):
         raise UnsupportedPlatformError(
             "Linux XTEST backend is planned but not yet implemented "

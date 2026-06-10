@@ -218,6 +218,35 @@
 - [ ] Next: longer-budget run to see if it takes the stairs + leaves the house; 26B-A4B model A/B
       (better tile-level grounding?); first overnight run (`--max-wallclock 8`, AGENT_ROM_PATH in .env)
 
-## Phase 4 — Other Platforms (not started)
-- [ ] Windows backends (dxcam / pydirectinput)
+### Milestone 11 — Repository hardening: parse corpus, chassis tests, Phase 4 baselines (2026-06-10)
+TDD-first across three tracks; **286 tests green, zero warnings** (was 239).
+- [x] **Parse corpus bulletproofed** (`tests/test_llm.py`, 69 tests): deeply nested arrays,
+      escaped-JSON string values (incl. trailing-backslash strings, brackets/braces inside strings),
+      objects split across lines with trailing whitespace + CRLF variants — all pinned as regressions.
+      One real gap found and fixed: **double-encoded replies** (the whole object arriving as ONE JSON
+      string, `"{\"observation\": …}"`) inverted the balanced-brace scanner's string tracking and read
+      as "truncated". New §4.3 pipeline stage `undouble_encoded_json()` peels the outer layer; leading
+      quoted prose is not mistaken for it. `core/llm/parse.py` at **100% coverage** (pytest-cov added).
+- [x] **Frozen-frame watchdog extracted to the chassis**: `FrozenFrameWatchdog` (threshold 0.1%,
+      limit 10) moved from inline agent.py logic into `core/runner/supervisor.py`; agent.py delegates.
+      8 unit tests: threshold boundary (≥0.1% is alive), box/UI frames never accumulate, None resets,
+      streak clears after raising (post-relaunch counts fresh).
+- [x] **Backoff ladder + checkpoint serialization loop pinned** (`tests/test_runner.py`, 35 tests):
+      LLM failures climb 30→60→120→240→480→600→600 (recorded via monkeypatched sleep, never slept);
+      success resets to 30; failed relaunches climb the same ladder; successful relaunch retries
+      without sleeping. Manifest: atomic write (no .tmp leftovers), survives manager restart,
+      latest-wins restore, zero-padded snapshots, milestone resets the interval, skipped checkpoint
+      (hotkey failure) retries and recovers.
+- [x] **Phase 4 Windows baselines** (`tests/test_windows_stubs.py`, 15 tests): `core/capture/windows.py`
+      `DXGICapture` + `core/input/windows.py` `ScancodeInput` — NotImplementedError stubs whose
+      docstrings carry the full implementation map (dxcam DXGI Desktop Duplication region-grab,
+      `PrintWindow(PW_RENDERFULLCONTENT)` fallback for the BitBlt black-frame problem, per-monitor-v2
+      DPI awareness; `SendInput` + `KEYEVENTF_SCANCODE` with the DIK scancode table incl. extended
+      arrow keys, `pydirectinput.PAUSE = 0`, AttachThreadInput focus workaround). Factories route
+      win32 per §3.1 (lazy imports); ABC abstract surfaces pinned; keymap validation runs for real
+      in the stub constructor.
+
+## Phase 4 — Other Platforms (baselines stubbed — Milestone 11)
+- [x] Windows backend stubs + §3.1 factory routing + ABC contract tests (Milestone 11)
+- [ ] Windows backends (dxcam / pydirectinput) — implement against the stub docstring maps
 - [ ] Linux X11 + Xvfb headless backends

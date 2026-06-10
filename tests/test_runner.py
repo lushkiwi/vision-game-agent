@@ -6,7 +6,14 @@ import json
 import pytest
 
 from core.llm import LLMError
-from core.runner import CheckpointManager, EmulatorFrozenError, relaunch_emulator, restore, supervised_run
+from core.runner import (
+    CheckpointManager,
+    EmulatorFrozenError,
+    FrozenFrameWatchdog,
+    relaunch_emulator,
+    restore,
+    supervised_run,
+)
 
 
 class HotkeyInput:
@@ -94,6 +101,67 @@ class TestRestore:
             restore(run_dir, tmp_path / "pad.md", HotkeyInput())
 
 
+class TestFrozenFrameWatchdog:
+    """Watchdog 3: <0.1% frame change for 10 consecutive steps = presumed hang."""
+
+    def test_raises_after_limit_consecutive_frozen_frames(self):
+        dog = FrozenFrameWatchdog(threshold=0.001, limit=10)
+        for _ in range(9):
+            dog.observe(0.0)
+        with pytest.raises(EmulatorFrozenError) as exc_info:
+            dog.observe(0.0)
+        assert "10" in str(exc_info.value)
+
+    def test_live_frame_resets_streak(self):
+        dog = FrozenFrameWatchdog(limit=3)
+        dog.observe(0.0)
+        dog.observe(0.0)
+        dog.observe(0.30)        # one real change: the game is alive
+        dog.observe(0.0)
+        dog.observe(0.0)         # streak back to 2 — must not raise
+        with pytest.raises(EmulatorFrozenError):
+            dog.observe(0.0)
+
+    def test_change_at_threshold_counts_as_alive(self):
+        dog = FrozenFrameWatchdog(threshold=0.001, limit=2)
+        dog.observe(0.001)
+        dog.observe(0.001)       # >= threshold is alive, strictly-below is frozen
+        assert dog.streak == 0
+
+    def test_dialogue_box_frames_never_accumulate(self):
+        # identical frames WITH a box open = the game waiting on input
+        dog = FrozenFrameWatchdog(limit=2)
+        for _ in range(5):
+            dog.observe(0.0, box_open=True)
+        assert dog.streak == 0
+
+    def test_ui_overlay_frames_never_accumulate(self):
+        dog = FrozenFrameWatchdog(limit=2)
+        for _ in range(5):
+            dog.observe(0.0, ui_open=True)
+        assert dog.streak == 0
+
+    def test_no_previous_frame_resets(self):
+        dog = FrozenFrameWatchdog(limit=3)
+        dog.observe(0.0)
+        dog.observe(None)        # first step / post-relaunch: nothing to diff
+        dog.observe(0.0)
+        assert dog.streak == 1
+
+    def test_streak_resets_after_raising(self):
+        dog = FrozenFrameWatchdog(limit=2)
+        dog.observe(0.0)
+        with pytest.raises(EmulatorFrozenError):
+            dog.observe(0.0)
+        dog.observe(0.0)         # after the relaunch, counting starts fresh
+        assert dog.streak == 1
+
+    def test_defaults_match_spec(self):
+        dog = FrozenFrameWatchdog()
+        assert dog.threshold == 0.001
+        assert dog.limit == 10
+
+
 class ScriptedAgent:
     """Stands in for Agent: .step() plays a scripted list of effects."""
 
@@ -163,6 +231,126 @@ class TestSupervisedRun:
                                    backoff_initial_s=0.0))
         assert len(attempts) == 2
         assert agent.steps_run == [1]
+
+
+class TestExponentialBackoff:
+    """§6 backoff simulator: 30s doubling to a 600s ceiling — sleeps recorded,
+    never slept."""
+
+    @staticmethod
+    def run_recording_sleeps(agent, monkeypatch, **kwargs):
+        import core.runner.supervisor as sup
+        delays = []
+
+        async def fake_sleep(seconds):
+            delays.append(seconds)
+
+        monkeypatch.setattr(sup.asyncio, "sleep", fake_sleep)
+        asyncio.run(supervised_run(agent, None, **kwargs))
+        return delays
+
+    def test_llm_failures_double_to_ceiling(self, monkeypatch):
+        agent = ScriptedAgent([LLMError("down")] * 7 + ["ok"])
+        delays = self.run_recording_sleeps(agent, monkeypatch, max_steps=1)
+        assert delays == [30.0, 60.0, 120.0, 240.0, 480.0, 600.0, 600.0]
+        assert agent.steps_run == [1]
+
+    def test_successful_step_resets_backoff(self, monkeypatch):
+        agent = ScriptedAgent([LLMError("a"), "ok", LLMError("b"), "ok"])
+        delays = self.run_recording_sleeps(agent, monkeypatch, max_steps=2)
+        assert delays == [30.0, 30.0]
+        assert agent.steps_run == [1, 2]
+
+    def test_relaunch_failures_climb_the_same_ladder(self, monkeypatch):
+        import core.runner.supervisor as sup
+
+        def always_failing_relaunch(settings, inp, **kw):
+            raise OSError("emulator binary busy")
+
+        monkeypatch.setattr(sup, "relaunch_emulator", always_failing_relaunch)
+        agent = ScriptedAgent([EmulatorFrozenError("hung")] * 3 + ["ok"])
+        delays = self.run_recording_sleeps(agent, monkeypatch, max_steps=1)
+        assert delays == [30.0, 60.0, 120.0]
+        assert agent.steps_run == [1]
+
+    def test_successful_relaunch_retries_without_sleeping(self, monkeypatch):
+        import core.runner.supervisor as sup
+        monkeypatch.setattr(sup, "relaunch_emulator",
+                            lambda settings, inp, **kw: None)
+        agent = ScriptedAgent([EmulatorFrozenError("hung"), "ok"])
+        delays = self.run_recording_sleeps(agent, monkeypatch, max_steps=1)
+        assert delays == []
+        assert agent.steps_run == [1]
+
+
+class TestCheckpointSerializationLoop:
+    """The manifest is the resume contract: append-only, atomic, latest wins."""
+
+    def test_manifest_written_atomically_no_tmp_left(self, tmp_path):
+        mgr, _, _ = make_manager(tmp_path)
+        mgr.checkpoint(50)
+        leftovers = list((tmp_path / "run").rglob("*.tmp"))
+        assert leftovers == []
+        json.loads((tmp_path / "run" / "checkpoint.json").read_text())
+
+    def test_manifest_survives_manager_restart(self, tmp_path):
+        mgr, pad, _ = make_manager(tmp_path)
+        mgr.checkpoint(50)
+        # a crashed session restarts with a fresh manager on the same run dir
+        mgr2 = CheckpointManager(tmp_path / "run", pad, HotkeyInput(), every=50)
+        mgr2.checkpoint(100)
+        manifest = json.loads((tmp_path / "run" / "checkpoint.json").read_text())
+        assert [m["step"] for m in manifest] == [50, 100]
+
+    def test_each_snapshot_preserves_content_at_checkpoint_time(self, tmp_path):
+        mgr, pad, _ = make_manager(tmp_path)
+        mgr.checkpoint(50)
+        pad.write_text("# Agent Scratchpad\n## Milestones\n- step 90: got the Pokédex\n")
+        mgr.checkpoint(100)
+        run = tmp_path / "run" / "checkpoints"
+        assert "left the bedroom" in (run / "step_0050_scratchpad.md").read_text()
+        assert "got the Pokédex" in (run / "step_0100_scratchpad.md").read_text()
+
+    def test_restore_picks_latest_of_many(self, tmp_path):
+        mgr, pad, _ = make_manager(tmp_path)
+        for step in (50, 100, 150):
+            mgr.checkpoint(step)
+        assert restore(tmp_path / "run", pad, HotkeyInput()) == 150
+
+    def test_snapshot_filenames_zero_padded(self, tmp_path):
+        mgr, _, _ = make_manager(tmp_path)
+        mgr.checkpoint(7)
+        assert (tmp_path / "run" / "checkpoints" / "step_0007_scratchpad.md").is_file()
+
+    def test_interval_counts_from_last_milestone(self, tmp_path):
+        mgr, _, _ = make_manager(tmp_path, every=50)
+        assert mgr.maybe_checkpoint(3, milestone=True) is True
+        assert mgr.maybe_checkpoint(50) is False     # only 47 since the milestone
+        assert mgr.maybe_checkpoint(53) is True
+
+    def test_skipped_checkpoint_retries_and_recovers(self, tmp_path):
+        from core.input import InputError
+
+        class FlakyInput:
+            def __init__(self):
+                self.failures_left = 1
+                self.hotkeys_pressed = []
+
+            def press_hotkey(self, name):
+                if self.failures_left:
+                    self.failures_left -= 1
+                    raise InputError("window lost")
+                self.hotkeys_pressed.append(name)
+
+        pad = tmp_path / "pad.md"
+        pad.write_text("# Agent Scratchpad\n")
+        inp = FlakyInput()
+        mgr = CheckpointManager(tmp_path / "run", pad, inp, every=50)
+        assert mgr.maybe_checkpoint(50) is False     # hotkey failed, skipped
+        assert mgr.maybe_checkpoint(55) is True      # interval not consumed
+        manifest = json.loads((tmp_path / "run" / "checkpoint.json").read_text())
+        assert [m["step"] for m in manifest] == [55]
+        assert inp.hotkeys_pressed == ["savestate"]
 
 
 class TestRelaunch:

@@ -21,3 +21,4 @@ python-xlib>=0.33       ; sys_platform == "linux"
 
 # ── Development / tests ──────────────────────────────────────────────
 pytest>=8.0
+pytest-cov>=7.0         # coverage gate: core/llm/parse.py is held at 100%

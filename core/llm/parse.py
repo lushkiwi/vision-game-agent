@@ -4,6 +4,8 @@ Pipeline, each stage a named, independently testable function:
 
     raw model text
       → strip_markdown_fences()        # remove ```json … ``` wrappers
+      → undouble_encoded_json()        # peel a double-encoded reply (the whole
+                                       # object arriving as ONE JSON string)
       → extract_first_json_object()    # balanced-brace scan, tolerates prose
       → json.loads()
       → model_cls.model_validate()     # types, enums, repeat bounds (defaults to AgentResponse)
@@ -53,6 +55,21 @@ def strip_markdown_fences(text: str) -> str:
     return _FENCE_MARKER_RE.sub("", text)
 
 
+def undouble_encoded_json(text: str) -> str | None:
+    """Peel the outer layer of a double-encoded reply — the whole object
+    arriving as ONE JSON string ("{\\"observation\\": …}"). The escaped quotes
+    invert the balanced-brace scanner's string tracking, so this runs before
+    extraction. Returns None when text is not a bare JSON string."""
+    stripped = text.strip()
+    if not stripped.startswith('"'):
+        return None
+    try:
+        inner = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+    return inner if isinstance(inner, str) else None
+
+
 def extract_first_json_object(text: str) -> str:
     """Balanced-brace scan for the first JSON object; tolerates prose
     before/after and braces inside string literals."""
@@ -84,7 +101,9 @@ def extract_first_json_object(text: str) -> str:
 
 def parse_response(raw: str, model_cls: type[BaseModel] = AgentResponse) -> BaseModel:
     """Run the full §4.3 pipeline on raw model text, against any schema."""
-    candidate = extract_first_json_object(strip_markdown_fences(raw))
+    text = strip_markdown_fences(raw)
+    text = undouble_encoded_json(text) or text
+    candidate = extract_first_json_object(text)
     try:
         data = json.loads(candidate)
     except json.JSONDecodeError as exc:

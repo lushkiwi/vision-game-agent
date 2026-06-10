@@ -43,10 +43,8 @@ def create_capture(settings: Settings | None = None) -> BaseCapture:
         from .macos import QuartzCapture
         return QuartzCapture(settings)
     if sys.platform == "win32":
-        raise UnsupportedPlatformError(
-            "Windows DXGI backend is planned but not yet implemented "
-            "(ARCHITECTURE.md §3.2 — M1 ships macOS only)"
-        )
+        from .windows import DXGICapture
+        return DXGICapture(settings)   # Phase 4 stub: methods raise NotImplementedError
     if sys.platform.startswith("linux"):
         raise UnsupportedPlatformError(
             "Linux X11/Xvfb backend is planned but not yet implemented "

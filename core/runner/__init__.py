@@ -3,9 +3,10 @@
 from .checkpoint import CheckpointManager, restore
 from .supervisor import (
     EmulatorFrozenError,
+    FrozenFrameWatchdog,
     relaunch_emulator,
     supervised_run,
 )
 
-__all__ = ["CheckpointManager", "EmulatorFrozenError", "relaunch_emulator",
-           "restore", "supervised_run"]
+__all__ = ["CheckpointManager", "EmulatorFrozenError", "FrozenFrameWatchdog",
+           "relaunch_emulator", "restore", "supervised_run"]
