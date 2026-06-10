@@ -323,3 +323,30 @@ def test_ui_overlay_side_menu_panel_is_true():
     # Right-side menu panel (e.g. FireRed battle menu or item list)
     frame.paste(Image.new("RGB", (80, 100), (248, 248, 248)), (150, 10))
     assert detect_ui_overlay(frame) is True
+
+
+def test_ui_overlay_bright_scattered_floor_is_false():
+    """30%+ near-white pixels spread as alternating dots — bright tilework,
+    not a UI panel. The whole-frame fraction alone would have said True; a
+    false positive here is a soft-lock (prompt asserts "movement is locked"
+    and the frozen-frame watchdog stops counting) — the contiguous-block
+    requirement must say False."""
+    from core.capture.base import detect_ui_overlay
+    frame = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (80, 120, 80))
+    for y in range(0, GBA_HEIGHT, 2):
+        for x in range(0, GBA_WIDTH, 3):
+            frame.putpixel((x, y), (250, 250, 250))
+    assert detect_ui_overlay(frame) is False
+
+
+def test_ui_overlay_white_furniture_blocks_too_small_to_be_ui():
+    """Two separate 3x2-cell solid white rects (beds/tables) + scattered
+    bright pixels cross the 10% fraction gate but form no 4x2 block."""
+    from core.capture.base import detect_ui_overlay
+    frame = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (80, 120, 80))
+    frame.paste(Image.new("RGB", (48, 32), (250, 250, 250)), (16, 16))
+    frame.paste(Image.new("RGB", (48, 32), (250, 250, 250)), (160, 96))
+    for y in range(64, 96, 2):
+        for x in range(0, GBA_WIDTH, 3):
+            frame.putpixel((x, y), (250, 250, 250))
+    assert detect_ui_overlay(frame) is False
