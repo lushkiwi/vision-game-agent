@@ -22,6 +22,7 @@ from .base import (
     WindowGeometry,
     WindowNotFoundError,
     detect_text_box,
+    detect_ui_overlay,
     frame_change_ratio,
 )
 
@@ -31,6 +32,7 @@ __all__ = [
     "CapturePermissionError", "UnsupportedPlatformError",
     "WindowGeometry", "WindowNotFoundError", "create_capture",
     "detect_text_box",
+    "detect_ui_overlay",
     "frame_change_ratio",
 ]
 

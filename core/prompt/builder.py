@@ -104,11 +104,16 @@ def image_to_b64(image: Image.Image) -> str:
 
 def build_prompt(frame: Image.Image, scratchpad_md: str,
                  feedback: str | None = None,
-                 game_knowledge: str | None = None) -> tuple[list[dict], list[str]]:
+                 game_knowledge: str | None = None,
+                 screen_check: str | None = None) -> tuple[list[dict], list[str]]:
     """Assemble (messages, images_b64) ready for chat_with_retry (§4.4).
 
     feedback is the agent's proprioception line — what the pixel diff said
-    about the previous actions — injected between scratchpad and instruction.
+    about the previous actions — injected between scratchpad and instruction
+    under the "MOVEMENT FEEDBACK:" header.
+    screen_check is an optional perception-anchoring assertion (e.g.
+    SCREEN CHECK: no dialogue box and no menu is open) rendered WITHOUT the
+    MOVEMENT FEEDBACK header so it can appear even on the first step.
     game_knowledge is game-specific world/mechanics text (shipped as
     config/game_knowledge.md — content, not code) appended to the system
     message as a GAME KNOWLEDGE section.
@@ -119,6 +124,8 @@ def build_prompt(frame: Image.Image, scratchpad_md: str,
     parts = [scratchpad_md.strip()]
     if feedback:
         parts.append(f"MOVEMENT FEEDBACK: {feedback}")
+    if screen_check:
+        parts.append(screen_check)
     parts.append(_FINAL_INSTRUCTION)
     messages = [
         {"role": "system", "content": system},

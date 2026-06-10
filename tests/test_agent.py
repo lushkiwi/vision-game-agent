@@ -458,6 +458,57 @@ class TestFrozenFrameDetector:
         assert agent._frozen_steps == 0      # box frames reset, never accumulate
 
 
+_SCREEN_CHECK_TEXT = "SCREEN CHECK: no dialogue box and no menu is open on this screen."
+_SCREEN_CHECK_NOT_REAL = "NOT real"
+
+
+class TestScreenCheck:
+    def test_no_ui_gets_screen_check_assertion(self, tmp_path):
+        """Default FakeCapture (solid green, no white) → SCREEN CHECK in prompt."""
+        client = FakeChatClient([VALID_REPLY])
+        agent, _, _ = make_agent(tmp_path, client)
+        asyncio.run(agent.step(1))
+        user = client.seen_messages[0][-1]["content"]
+        assert "SCREEN CHECK" in user
+        assert _SCREEN_CHECK_NOT_REAL in user
+
+    def test_open_box_suppresses_screen_check(self, tmp_path):
+        """BoxedCapture (dialogue box open) → SCREEN CHECK absent, box branch fires."""
+        client = FakeChatClient([VALID_REPLY])
+        agent = TestTextBoxFeedback.make_boxed_agent(tmp_path, client)
+        asyncio.run(agent.step(1))
+        assert "SCREEN CHECK" not in client.seen_messages[0][-1]["content"]
+
+    def test_menu_frame_reports_ui_panel(self, tmp_path):
+        """Side-menu white rect (80×100 px = 20.8%) triggers ui_open branch."""
+        class MenuCapture(FakeCapture):
+            def crop_to_viewport(self, frame):
+                self.calls.append("crop_to_viewport")
+                viewport = Image.new("RGB", (240, 160), (80, 120, 80))
+                viewport.paste(Image.new("RGB", (80, 100), (248, 248, 248)), (150, 10))
+                return viewport
+
+        client = FakeChatClient([VALID_REPLY])
+        pad = Scratchpad(tmp_path / "pad.md")
+        agent = Agent(settings=Settings(), capture=MenuCapture(),
+                      input_backend=FakeInput(), client=client,
+                      scratchpad=pad, run_dir=tmp_path / "run")
+        asyncio.run(agent.step(1))
+        user = client.seen_messages[0][-1]["content"]
+        assert "MENU OR UI PANEL IS OPEN" in user
+        assert "SCREEN CHECK" not in user
+        record = json.loads((tmp_path / "run" / "trace.jsonl").read_text().splitlines()[0])
+        assert record["ui_overlay_open"] is True
+
+    def test_ui_overlay_logged_false_when_absent(self, tmp_path):
+        """FakeCapture frame (no white) → ui_overlay_open: false in trace."""
+        client = FakeChatClient([VALID_REPLY])
+        agent, _, _ = make_agent(tmp_path, client)
+        asyncio.run(agent.step(1))
+        record = json.loads((tmp_path / "run" / "trace.jsonl").read_text().splitlines()[0])
+        assert record["ui_overlay_open"] is False
+
+
 class TestCheckpointIntegration:
     """Checkpointing wired into the agent loop (spec §5)."""
 

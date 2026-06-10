@@ -269,3 +269,57 @@ def test_text_box_with_printed_text_still_detected():
         boxed.putpixel((x, 130), (72, 72, 72))
         boxed.putpixel((x + 1, 138), (72, 72, 72))
     assert detect_text_box(boxed) is True
+
+
+# --------------------------------------------------------------------------
+# UI-overlay detector: any large near-white region anywhere in the frame
+# (dialogue box, side menu panel, full-screen menu).
+# --------------------------------------------------------------------------
+
+def test_ui_overlay_solid_color_overworld_is_false():
+    """Solid-color frame (like FakeCapture) with zero white pixels → False."""
+    from core.capture.base import detect_ui_overlay
+    frame = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (80, 120, 80))
+    assert detect_ui_overlay(frame) is False
+
+
+def test_ui_overlay_floor_with_scattered_white_pixels_is_false():
+    """FireRed-ish floor with bedsheet / window white pixels stays below threshold."""
+    from core.capture.base import detect_ui_overlay
+    frame = _floor_frame()
+    # Simulate a white bedsheet / window (same pattern as
+    # test_white_furniture_outside_band_is_not_a_text_box): 40×40 = 1600 px
+    # = 4.2% of frame — below the 10% threshold.
+    frame.paste(Image.new("RGB", (40, 40), (250, 250, 250)), (30, 40))
+    assert detect_ui_overlay(frame) is False
+
+
+def test_ui_overlay_fully_dark_frame_is_false():
+    """A pitch-black frame has no white pixels → False."""
+    from core.capture.base import detect_ui_overlay
+    frame = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (0, 0, 0))
+    assert detect_ui_overlay(frame) is False
+
+
+def test_ui_overlay_bottom_dialogue_band_is_true():
+    """Standard message box (220×34 white band) fires the overlay detector.
+
+    The band covers 7 480 px = 19.5% of the frame, well above the 10%
+    threshold. box_open takes priority in agent.py; this confirms both
+    detectors fire together, as required.
+    """
+    from core.capture.base import detect_ui_overlay
+    boxed = _with_text_box(_floor_frame())
+    assert detect_ui_overlay(boxed) is True
+
+
+def test_ui_overlay_side_menu_panel_is_true():
+    """An 80×100 white menu panel at the right edge of the screen → True.
+
+    80×100 = 8 000 px = 20.8% of the 240×160 frame, above the 10% threshold.
+    """
+    from core.capture.base import detect_ui_overlay
+    frame = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (80, 120, 80))
+    # Right-side menu panel (e.g. FireRed battle menu or item list)
+    frame.paste(Image.new("RGB", (80, 100), (248, 248, 248)), (150, 10))
+    assert detect_ui_overlay(frame) is True

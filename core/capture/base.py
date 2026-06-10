@@ -69,6 +69,32 @@ TEXT_BOX_BAND = (12, 118, GBA_WIDTH - 12, 152)   # (left, top, right, bottom)
 TEXT_BOX_WHITE_LUMA = 200
 TEXT_BOX_MIN_WHITE_FRACTION = 0.5
 
+# General UI-overlay detector: any large near-white region anywhere in the
+# frame — dialogue box, side menu panel, full-screen menu.
+# Calibration (2026-06-10, real FireRed sessions):
+#   no-UI bedroom frames   → 1.7–6.3% @ luma ≥ 220 (bedsheets, windows)
+#   dialogue/menu frames   → 22–25% @ luma ≥ 220
+# Threshold at 10% sits comfortably above ambient and well below any real UI.
+UI_WHITE_LUMA = 220
+UI_WHITE_FRACTION = 0.10
+
+
+def detect_ui_overlay(viewport: Image.Image) -> bool:
+    """Is any large white UI region present anywhere on a 240x160 viewport?
+
+    Covers dialogue boxes, side menu panels, full-screen menus — anything
+    whose near-white interior pushes the whole-frame white fraction above
+    UI_WHITE_FRACTION. Returns True even when detect_text_box also fires
+    (a dialogue IS a UI overlay); the caller must check box_open first to
+    route to the appropriate feedback branch.
+
+    Calibration: no-UI overworld ≤ 6.3%; dialogue/menu ≥ 22%; threshold 10%.
+    """
+    gray = viewport.convert("L")
+    histogram = gray.histogram()
+    white = sum(histogram[UI_WHITE_LUMA:])
+    return white / (gray.width * gray.height) >= UI_WHITE_FRACTION
+
 
 def detect_text_box(viewport: Image.Image) -> bool:
     """Is a dialogue/message box open at the bottom of a 240x160 viewport?

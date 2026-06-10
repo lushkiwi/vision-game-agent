@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from config import Settings, load_settings
-from core.capture import create_capture, detect_text_box, frame_change_ratio
+from core.capture import create_capture, detect_text_box, detect_ui_overlay, frame_change_ratio
 from core.goals import GoalLifecycle, Planner, PlanTrigger
 from core.runner import CheckpointManager, EmulatorFrozenError, restore, supervised_run
 from core.input import create_input
@@ -116,16 +116,18 @@ class Agent:
 
         # proprioception: compare against the previous step's frame so the
         # model learns whether its last actions actually moved the world.
-        # An open dialogue box overrides the pixel interpretation entirely —
-        # a box covers ~26% of the frame and reads as a fake "tile step".
+        # An open dialogue box or UI overlay overrides the pixel interpretation —
+        # a box covers ~26% of the frame and reads as a fake "tile step";
+        # a static menu is the game waiting for input, not an emulator hang.
         box_open = detect_text_box(viewport)
+        ui_open = detect_ui_overlay(viewport)
         frame_change = None
         feedback = None
         if self._last_viewport is not None:
             frame_change = round(
                 frame_change_ratio(self._last_viewport, viewport), 4
             )
-        if box_open or frame_change is None or frame_change >= FROZEN_RATIO:
+        if box_open or ui_open or frame_change is None or frame_change >= FROZEN_RATIO:
             self._frozen_steps = 0
         else:
             self._frozen_steps += 1
@@ -142,6 +144,12 @@ class Agent:
                 "movement is locked while it is up. PRESS_A advances it; "
                 "PRESS_B speeds it up or declines. Ignore any pixel-change "
                 "numbers this turn; they reflect the box, not walking."
+            )
+        elif ui_open:
+            feedback = (
+                "A MENU OR UI PANEL IS OPEN on screen — navigate it with the "
+                "d-pad; PRESS_A selects, PRESS_B backs out. Movement is locked "
+                "while it is up."
             )
         elif frame_change is not None:
             if self._last_box_open:
@@ -165,10 +173,21 @@ class Agent:
                        if frame_change >= TILE_STEP_RATIO else ".")
                 )
 
+        # Perception-anchoring: when neither box nor UI is open, assert absence
+        # to override the model's imagination. Rendered outside the MOVEMENT
+        # FEEDBACK header so it appears even on the first step (no prev frame).
+        _SCREEN_CHECK = (
+            "SCREEN CHECK: no dialogue box and no menu is open on this screen. "
+            "If you believe you see a menu or dialogue, it is NOT real — trust "
+            "this check."
+        )
+        screen_check = None if (box_open or ui_open) else _SCREEN_CHECK
+
         # prompt → infer (asyncio purely for timeout/cancellation, §8 note 4)
         messages, images = build_prompt(
             grid, self.scratchpad.read(),
             feedback=feedback, game_knowledge=self.game_knowledge,
+            screen_check=screen_check,
         )
         started = time.monotonic()
         try:
@@ -219,6 +238,7 @@ class Agent:
             "scratchpad_update": result.response.scratchpad_update,
             "frame_change_from_prev": frame_change,
             "text_box_open": box_open,
+            "ui_overlay_open": ui_open,
             "goal_status": result.response.goal_status,
             "dropped_patch_sections": dropped,
         }
