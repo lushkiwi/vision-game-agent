@@ -338,7 +338,11 @@ def main(argv=None) -> int:
     initial_trigger = None
     if args.resume:
         run_dir = Path(args.resume)
-        start_step = restore(run_dir, args.scratchpad, input_backend)
+        try:
+            start_step = restore(run_dir, args.scratchpad, input_backend)
+        except FileNotFoundError as exc:
+            print(f"cannot resume: {exc}")
+            return 1
         initial_trigger = PlanTrigger.SESSION_RESUME
         print(f"resumed from checkpoint at step {start_step}")
     else:
