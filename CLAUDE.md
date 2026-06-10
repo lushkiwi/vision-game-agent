@@ -12,19 +12,20 @@ Building a cross-platform, vision-based AI game agent designed to autonomously p
 ```text
 vision-game-agent/
 ├── core/
-│   ├── capture/          # Window targeting, 240x160 crop, grid overlay, frame_change_ratio, detect_text_box; windows.py = Phase-4 DXGI stub
+│   ├── capture/          # Window targeting, 240x160 crop, grid overlay, frame_change_ratio, detect_text_box, scroll.py (tile-accurate alignment search); windows.py = Phase-4 DXGI stub
 │   ├── input/            # AgentAction/GBAButton enums, ACTION_TIMING, OS key injection (macOS done); windows.py = Phase-4 scancode stub
-│   ├── llm/              # OpenAI-compat client (payload_format knob), §4.3 parse pipeline (held at 100% cov), §4.4 retry loop
-│   ├── memory/           # Scratchpad: Current Goal / Sub-goal Stack / Notes / Recent Steps ring buffer
-│   ├── prompt/           # System prompt (action vocab from enum, NAVIGATION PROCEDURE), planner prompt (zero story facts), build_prompt
-│   ├── goals/            # GoalLifecycle (budgets/hysteresis/stall), Planner orchestrator, trace report
-│   └── runner/           # CheckpointManager + restore, supervised_run watchdogs, FrozenFrameWatchdog, relaunch
+│   ├── llm/              # OpenAI-compat client (payload_format knob, pinned temperature/max_tokens), §4.3 parse pipeline (held at 100% cov), §4.4 retry loop
+│   ├── memory/           # Scratchpad: Current Goal / Sub-goal Stack / Notes / Recent Steps ring buffer; world_map.py (WorldTracker dead-reckoned per-room map)
+│   ├── prompt/           # System prompt (action vocab from enum, NAVIGATION PROCEDURE, MAP MEMORY), planner prompt (zero story facts), build_prompt
+│   ├── goals/            # GoalLifecycle (budgets/hysteresis/stall, ROOM_CHANGED), Planner orchestrator, trace report
+│   └── runner/           # CheckpointManager (+.ss1 mtime verify) + restore, supervised_run watchdogs, FrozenFrameWatchdog, relaunch, scoring.py (benchmark rubric)
 ├── config/               # Settings loader (AGENT_*), keymap.toml, game_knowledge.md (content, not code)
-├── tests/                # 286 green, TDD-first, CI-safe (no emulator/LLM; httpx.MockTransport + fakes)
-├── scripts/              # verify_capture / verify_input / verify_roundtrip / verify_agent_vision / verify_planner / verify_checkpoint / report_run (live)
-├── runs/                 # Per-session trace.jsonl flight recorder + step PNGs (§4.5) — replayable
-├── agent.py              # Orchestration loop + CLI; load_game_knowledge(); asyncio only for LLM timeout
+├── tests/                # 336 green, TDD-first, CI-safe (no emulator/LLM; httpx.MockTransport + fakes)
+├── scripts/              # verify_capture / verify_input / verify_roundtrip / verify_agent_vision / verify_planner / verify_checkpoint / report_run / score_run / calibrate_detectors
+├── runs/                 # Per-session trace.jsonl flight recorder + step PNGs (§4.5) — replayable; line 1 = session config header
+├── agent.py              # Orchestration loop + CLI; build_session_header(); load_game_knowledge(); asyncio only for LLM timeout
 ├── ARCHITECTURE.md       # Approved Phase 1 design spec (§ references in code point here)
+├── BENCHMARK.md          # Benchmark tiers (0 pixels-only / 1 +map memory), protocol, scoring rubric
 └── progress.md           # Milestone log — READ THIS for full Phase 3 history & next items
 ```
 
@@ -40,5 +41,6 @@ vision-game-agent/
   - Goal text phrasing leaks into behavior: "stairs in the top-right" caused 60 steps of up/right fixation. Keep goals neutral; geometry belongs in game_knowledge.md.
   - Goal ENTITIES leak into PERCEPTION (session 7): a goal naming "Professor Oak" made the actor hallucinate Oak's lab + a starter menu for 30 steps while standing in the bedroom. FIXED in Milestone 10 by a three-layer stack: SCREEN CHECK absence assertion (`detect_ui_overlay`), OBSERVATION DISCIPLINE prompt rules, entity-light goal phrasing. Mechanical assertions beat instructions — telling the model what ISN'T on screen works.
   - UPSCALE MATTERS MORE THAN PROMPTS for scene classification: at 3x the 12B read the bedroom as "a laboratory" (the white bed = "a scientist in a white coat"); at 4x it read scenes accurately at unchanged ~6-8s latency. Default is now 4x (session 8 probe).
-- **Next up:** longer-budget autonomous run (session 9 ended ONE TILE from the stairs with zero route knowledge), 26B-A4B model A/B for tile-level grounding, first overnight run (`AGENT_ROM_PATH` in .env, `--max-wallclock 8`), then Phase 4 (Windows/Linux backends).
+- **Milestone 12 (2026-06-10): benchmark hardening.** Session config header (model/sampling/prompt hashes) as trace.jsonl line 1; pinned LLM_TEMPERATURE/LLM_MAX_TOKENS (defaults 0.7/1024) in every payload; scroll-estimation proprioception (`core/capture/scroll.py`, ±3-tile alignment search → exact tile displacement; unmatched = scene change) feeding a dead-reckoned per-room `WorldTracker` map rendered as MAP MEMORY into the actor prompt (`AGENT_MAP_MEMORY=0` for Tier-0 runs); room transitions journal a milestone, write a `world_event` trace record, and consult the planner via `PlanTrigger.ROOM_CHANGED` (hysteresis-gated); `detect_ui_overlay` now also requires a contiguous 4x2-cell solid-white block (bright floors can't soft-lock the agent; validated against 40 real session frames); checkpoints verify the `.ss1` mtime when `AGENT_SAVESTATE_PATH` is set; `BENCHMARK.md` tiers + rubric with `scripts/score_run.py` (mechanical rows) and `scripts/calibrate_detectors.py` (threshold re-pinning before overnight runs). **336 tests green.**
+- **Next up:** longer-budget autonomous run (session 9 ended ONE TILE from the stairs with zero route knowledge) — first Tier-1 run with MAP MEMORY live, 26B-A4B model A/B for tile-level grounding, first overnight run (`AGENT_ROM_PATH` + `AGENT_SAVESTATE_PATH` in .env, `--max-wallclock 8`), then Phase 4 (Windows/Linux backends).
 - **Environment quirks:** macOS 26 Tahoe = 32pt title bar (`.env` pins `AGENT_MACOS_TITLEBAR_POINTS=32`); Screen Recording + Accessibility both granted; mGBA at `-3` on 2x Retina = 1440x1024px frames. Python 3.12.4, venv at `.venv/`; run tests with `.venv/bin/python -m pytest tests/`; TDD-first is the project convention (tests before implementation, watch them fail).
