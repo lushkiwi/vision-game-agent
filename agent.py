@@ -258,7 +258,7 @@ class Agent:
               f"goal: {outcome.goal!r} (budget {outcome.budget})")
 
     async def plan_now(self, trigger: PlanTrigger, step_no: int = 0) -> None:
-        """Planning outside the step cycle: cold open and session resume."""
+        """Planning outside the step cycle: cold open and session resume. Requires the agent to be constructed with planner AND lifecycle."""
         self.capture.find_window(self.settings.window_title)
         viewport = self.capture.crop_to_viewport(self.capture.capture_frame())
         grid = self.capture.preprocess_for_llm(viewport)

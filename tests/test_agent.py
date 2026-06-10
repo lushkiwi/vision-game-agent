@@ -14,6 +14,7 @@ from PIL import Image
 
 from agent import Agent
 from config import Settings
+from core.goals import GoalLifecycle, Planner, BUDGET_MIN
 from core.input.base import AgentAction
 from core.memory import Scratchpad
 
@@ -265,8 +266,6 @@ class TestRun:
         assert json.loads(trace[1])["step"] == 2
 
 
-from core.goals import GoalLifecycle, Planner
-
 COMPLETE_REPLY = json.dumps({
     "observation": "I am downstairs; my mother is visible.",
     "reasoning": "The goal is achieved.",
@@ -284,7 +283,8 @@ PLANNER_REPLY = json.dumps({
 })
 
 
-def make_goal_agent(tmp_path, client, *, seed_goal="Leave the bedroom"):
+def make_goal_agent(tmp_path, client, *, seed_goal="Leave the bedroom",
+                    lifecycle=None):
     capture, inp = FakeCapture(), FakeInput()
     pad = Scratchpad(tmp_path / "pad.md")
     if seed_goal:
@@ -292,7 +292,7 @@ def make_goal_agent(tmp_path, client, *, seed_goal="Leave the bedroom"):
     agent = Agent(
         settings=Settings(), capture=capture, input_backend=inp,
         client=client, scratchpad=pad, run_dir=tmp_path / "run",
-        planner=Planner(client, pad), lifecycle=GoalLifecycle(),
+        planner=Planner(client, pad), lifecycle=lifecycle or GoalLifecycle(),
     )
     return agent, pad
 
@@ -370,3 +370,56 @@ class TestGoalFlow:
         agent, _, inp = make_agent(tmp_path, FakeChatClient([COMPLETE_REPLY]))
         asyncio.run(agent.step(1))      # no planner/lifecycle → no second call
         assert inp.executed == [(AgentAction.WAIT, 1)]
+
+    def test_planner_timeout_keeps_goal(self, tmp_path, monkeypatch):
+        # Simulate a planner TimeoutError: the first wait_for (actor inference)
+        # passes through normally; the second (planner) raises TimeoutError
+        # immediately, exercising the _run_planner timeout branch with no
+        # background threads racing to complete.
+        import agent as agent_module
+
+        call_count = 0
+        original_wait_for = asyncio.wait_for
+
+        async def patched_wait_for(coro, timeout):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                # first call: actor inference — run normally
+                return await original_wait_for(coro, timeout)
+            # second call: planner — cancel the coro and raise TimeoutError
+            coro.close()
+            raise TimeoutError
+
+        monkeypatch.setattr(agent_module.asyncio, "wait_for", patched_wait_for)
+
+        client = FakeChatClient([COMPLETE_REPLY, PLANNER_REPLY])
+        capture, inp = FakeCapture(), FakeInput()
+        pad = Scratchpad(tmp_path / "pad.md")
+        pad.set_goal("Leave the bedroom")
+        lifecycle = GoalLifecycle()
+        agent = Agent(
+            settings=Settings(), capture=capture, input_backend=inp,
+            client=client, scratchpad=pad, run_dir=tmp_path / "run",
+            inference_timeout_s=0.1,
+            planner=Planner(client, pad), lifecycle=lifecycle,
+        )
+        asyncio.run(agent.step(1))
+        assert pad.current_goal() == "Leave the bedroom"
+        assert lifecycle.steps_on_goal == 0          # reset so trigger doesn't re-fire
+        records = [json.loads(line) for line in
+                   (tmp_path / "run" / "trace.jsonl").read_text().splitlines()]
+        planner_rec = [r for r in records if r.get("type") == "planner"][0]
+        assert any("timed out" in e for e in planner_rec["validation_errors"])
+
+    def test_budget_exhaustion_consults_planner(self, tmp_path):
+        replies = [VALID_REPLY] * BUDGET_MIN + [PLANNER_REPLY]
+        client = FakeChatClient(replies)
+        agent, _ = make_goal_agent(
+            tmp_path, client, lifecycle=GoalLifecycle(budget=BUDGET_MIN))
+        asyncio.run(agent.run(max_steps=BUDGET_MIN))
+        assert client.calls == BUDGET_MIN + 1        # 10 actor + 1 planner
+        records = [json.loads(line) for line in
+                   (tmp_path / "run" / "trace.jsonl").read_text().splitlines()]
+        planner_rec = [r for r in records if r.get("type") == "planner"][0]
+        assert planner_rec["trigger"] == "budget_exhausted"
