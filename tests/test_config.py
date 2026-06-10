@@ -70,3 +70,12 @@ def test_checkpoint_every_default_and_override(tmp_path, monkeypatch):
     assert load_settings(tmp_path / "absent.env").checkpoint_every == 50
     monkeypatch.setenv("AGENT_CHECKPOINT_EVERY", "10")
     assert load_settings(tmp_path / "absent.env").checkpoint_every == 10
+
+
+def test_rom_and_emulator_settings(tmp_path, monkeypatch):
+    from config import load_settings
+    settings = load_settings(tmp_path / "absent.env")
+    assert settings.rom_path == ""
+    assert "mgba" in settings.emulator_cmd
+    monkeypatch.setenv("AGENT_ROM_PATH", "/roms/fr.gba")
+    assert load_settings(tmp_path / "absent.env").rom_path == "/roms/fr.gba"

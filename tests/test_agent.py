@@ -438,6 +438,25 @@ class TestGoalFlow:
         assert planner_rec["trigger"] == "budget_exhausted"
 
 
+class TestFrozenFrameDetector:
+    def test_raises_after_consecutive_identical_frames(self, tmp_path):
+        from core.runner import EmulatorFrozenError
+        # FakeCapture returns identical frames; diff 0.0 < 0.1% every step.
+        # Step 1 has no prev frame; steps 2..11 increment the counter to 10,
+        # and the step-11 raise happens BEFORE that step's LLM call.
+        client = FakeChatClient([VALID_REPLY])
+        agent, _, _ = make_agent(tmp_path, client)
+        with pytest.raises(EmulatorFrozenError):
+            asyncio.run(agent.run(max_steps=30))
+        assert client.calls == 10
+
+    def test_dialogue_box_does_not_count_as_frozen(self, tmp_path):
+        # identical frames WITH a box open = the game waiting on input, not a hang
+        client = FakeChatClient([VALID_REPLY])
+        agent = TestTextBoxFeedback.make_boxed_agent(tmp_path, client)
+        asyncio.run(agent.run(max_steps=15))     # must not raise
+
+
 class TestCheckpointIntegration:
     """Checkpointing wired into the agent loop (spec §5)."""
 

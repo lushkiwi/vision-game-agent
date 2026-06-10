@@ -26,6 +26,10 @@ class Settings:
     grid_line_alpha: int = 110        # 0-255
     grid_label_alpha: int = 220       # 0-255
 
+    # -- emulator (unattended relaunch, spec §6) --
+    rom_path: str = ""                              # AGENT_ROM_PATH
+    emulator_cmd: str = "/opt/homebrew/bin/mgba -3" # split + [rom_path] to relaunch
+
     # -- io --
     runs_dir: Path = Path("runs")
     checkpoint_every: int = 50        # steps between save-state checkpoints (spec §5)
