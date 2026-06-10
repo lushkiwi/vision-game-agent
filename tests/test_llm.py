@@ -10,6 +10,7 @@ import os
 
 import httpx
 import pytest
+from pydantic import BaseModel
 
 from core.input.base import AgentAction
 from core.llm.client import (
@@ -21,6 +22,7 @@ from core.llm.client import (
     build_payload,
 )
 from core.llm.parse import (
+    MAX_ATTEMPTS,
     ParseError,
     chat_with_retry,
     extract_first_json_object,
@@ -405,3 +407,62 @@ class TestLLMClientChat:
         client = self.make_client(handler)
         with pytest.raises(LLMError):
             client.chat([{"role": "user", "content": "hi"}])
+
+
+# --------------------------------------------------------------------------
+# Generic parse/retry pipeline (parameterized schema)
+# --------------------------------------------------------------------------
+
+class ToyModel(BaseModel):
+    answer: str
+
+
+def toy_fallback() -> ToyModel:
+    return ToyModel(answer="fallback")
+
+
+class SeqClient:
+    """Returns canned replies in order; repeats the last one."""
+
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.calls = 0
+        self.convos = []
+
+    def chat(self, messages, images_b64=None, **_):
+        self.calls += 1
+        self.convos.append([dict(m) for m in messages])
+        return self.replies[min(self.calls, len(self.replies)) - 1]
+
+
+class TestGenericRetry:
+    def test_parses_against_custom_model(self):
+        result = chat_with_retry(
+            SeqClient(['{"answer": "42"}']), [],
+            model_cls=ToyModel, fallback=toy_fallback,
+        )
+        assert result.response.answer == "42"
+        assert result.retries == 0
+
+    def test_corrective_turn_quotes_custom_schema(self):
+        client = SeqClient(['{"wrong": 1}', '{"answer": "ok"}'])
+        result = chat_with_retry(client, [],
+                                 model_cls=ToyModel, fallback=toy_fallback)
+        assert result.retries == 1
+        corrective = client.convos[1][-1]["content"]
+        assert "answer" in corrective          # ToyModel's schema, not AgentResponse's
+
+    def test_fallback_factory_used_on_exhaustion(self):
+        client = SeqClient(["nonsense"])
+        result = chat_with_retry(client, [], model_cls=ToyModel, fallback=toy_fallback)
+        assert result.response.answer == "fallback"
+        assert result.retries == MAX_ATTEMPTS
+
+    def test_default_model_is_agent_response(self):
+        # the actor path must keep working unchanged
+        client = SeqClient([json.dumps({
+            "observation": "o", "reasoning": "r", "scratchpad_update": None,
+            "actions": [{"action": "WAIT", "repeat": 1}],
+        })])
+        result = chat_with_retry(client, [])
+        assert isinstance(result.response, AgentResponse)

@@ -14,6 +14,7 @@ from .parse import (
     chat_with_retry,
     extract_first_json_object,
     parse_agent_response,
+    parse_response,
     strip_markdown_fences,
 )
 from .schema import ActionCommand, AgentResponse, fallback_response
@@ -33,5 +34,6 @@ __all__ = [
     "extract_first_json_object",
     "fallback_response",
     "parse_agent_response",
+    "parse_response",
     "strip_markdown_fences",
 ]
