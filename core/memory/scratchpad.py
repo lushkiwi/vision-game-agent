@@ -7,9 +7,11 @@ the model's scratchpad_update patch from §4.2 (None = no change).
 
 Patch semantics (documented to the model in the system prompt):
 - plain text                → appended as a note bullet (capped ring buffer)
-- text with "## <Section>"  → replaces that section's body; Current Goal,
-  Sub-goal Stack, and Notes are model-writable. Recent Steps is loop-owned
-  and only written through record_step().
+- text with "## Notes"      → replaces the Notes section body. All other
+  sections are NOT actor-writable: Current Goal, Sub-goal Stack, and
+  Milestones are planner-owned (set_goal/set_subgoals/append_milestone),
+  Recent Steps is loop-owned (record_step). Patches addressed to them are
+  dropped and reported to the caller for the flight recorder (spec §3).
 """
 
 import re
@@ -19,11 +21,12 @@ TITLE = "# Agent Scratchpad"
 
 CURRENT_GOAL = "Current Goal"
 SUBGOAL_STACK = "Sub-goal Stack"
+MILESTONES = "Milestones"
 NOTES = "Notes"
 RECENT_STEPS = "Recent Steps"
 
-MODEL_SECTIONS = (CURRENT_GOAL, SUBGOAL_STACK, NOTES)
-ALL_SECTIONS = (CURRENT_GOAL, SUBGOAL_STACK, NOTES, RECENT_STEPS)
+ACTOR_SECTIONS = (NOTES,)
+ALL_SECTIONS = (CURRENT_GOAL, SUBGOAL_STACK, MILESTONES, NOTES, RECENT_STEPS)
 
 EMPTY_PLACEHOLDER = "(empty)"
 
@@ -69,24 +72,29 @@ class Scratchpad:
             parts.append(f"## {name}\n" + "\n".join(body))
         return "\n\n".join(parts) + "\n"
 
-    def update(self, patch: str | None) -> None:
-        """Apply the model's scratchpad_update (§4.2; None/blank = no change)."""
+    def update(self, patch: str | None) -> list[str]:
+        """Apply the actor's scratchpad_update (§4.2; None/blank = no change).
+
+        Returns the names of sections the patch tried to write but does not
+        own — dropped, and logged by the loop (spec §3)."""
         if patch is None or not patch.strip():
-            return
+            return []
+        dropped: list[str] = []
         if _HEADER_RE.search(patch):
             sections = _split_sections(patch)
             preamble = patch[: _HEADER_RE.search(patch).start()].strip()
             if preamble:
                 self._append_note(preamble)
             for name, lines in sections.items():
-                if name in MODEL_SECTIONS:
+                if name in ACTOR_SECTIONS:
                     self._sections[name] = lines
-                else:                      # unknown/loop-owned header → note
-                    self._append_note(f"{name}: " + " ".join(lines))
+                else:
+                    dropped.append(name)
         else:
             self._append_note(patch)
         self._trim()
         self._save()
+        return dropped
 
     def record_step(self, entry: str) -> None:
         """Append one executed-step summary to the loop-owned ring buffer."""
@@ -98,6 +106,20 @@ class Scratchpad:
         """Seed/replace the current goal (e.g. from the CLI at session start)."""
         self._sections[CURRENT_GOAL] = [goal.strip()]
         self._save()
+
+    def set_subgoals(self, subgoals: list[str]) -> None:
+        """Planner-owned: replace the sub-goal stack (nearest first)."""
+        self._sections[SUBGOAL_STACK] = [f"- {' '.join(s.split())}" for s in subgoals]
+        self._save()
+
+    def append_milestone(self, note: str) -> None:
+        """Planner-owned playthrough journal — append-only, never trimmed:
+        it is the long-term memory a multi-day run resumes from (spec §3)."""
+        self._sections[MILESTONES].append(f"- {' '.join(note.split())}")
+        self._save()
+
+    def current_goal(self) -> str:
+        return " ".join(ln.strip("- ").strip() for ln in self._sections[CURRENT_GOAL]).strip()
 
     # ------------------------------------------------------------ internals
 

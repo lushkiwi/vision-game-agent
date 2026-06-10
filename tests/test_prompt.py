@@ -84,6 +84,13 @@ class TestSystemPrompt:
         format_part = SYSTEM_PROMPT.split("RESPONSE FORMAT")[1]
         assert "goal_status" in format_part
 
+    def test_actor_cannot_rewrite_goal_sections(self):
+        # spec §3: only Notes is actor-writable; goal state flows via goal_status
+        section = SYSTEM_PROMPT.split("SCRATCHPAD UPDATES")[1].split("RESPONSE FORMAT")[0]
+        assert '"## Current Goal"' not in section
+        assert '"## Sub-goal Stack"' not in section
+        assert '"## Notes"' in section
+
 
 class TestBuildPrompt:
     def test_message_roles_and_system_content(self):

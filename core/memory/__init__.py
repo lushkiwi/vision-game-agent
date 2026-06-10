@@ -1,9 +1,10 @@
 """Memory layer: persistent goal tracking & step history scratchpad (§5)."""
 
 from .scratchpad import (
+    ACTOR_SECTIONS,
     ALL_SECTIONS,
     CURRENT_GOAL,
-    MODEL_SECTIONS,
+    MILESTONES,
     NOTES,
     RECENT_STEPS,
     SUBGOAL_STACK,
@@ -11,9 +12,10 @@ from .scratchpad import (
 )
 
 __all__ = [
+    "ACTOR_SECTIONS",
     "ALL_SECTIONS",
     "CURRENT_GOAL",
-    "MODEL_SECTIONS",
+    "MILESTONES",
     "NOTES",
     "RECENT_STEPS",
     "SUBGOAL_STACK",

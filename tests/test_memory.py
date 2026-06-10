@@ -44,29 +44,32 @@ class TestUpdate:
         pad.update("Entered Viridian Forest")
         assert "- Entered Viridian Forest" in pad.read()
 
-    def test_sectioned_patch_replaces_goal(self, tmp_path):
+    def test_goal_patch_is_dropped(self, tmp_path):
+        # spec §3: Current Goal is planner-owned; actor patches are dropped+reported
         pad = make(tmp_path)
-        pad.update("## Current Goal\nLeave the bedroom")
-        assert "Leave the bedroom" in pad.read()
-
-    def test_goal_replacement_overwrites_previous(self, tmp_path):
-        pad = make(tmp_path)
-        pad.update("## Current Goal\nOld goal text")
-        pad.update("## Current Goal\nNew goal text")
+        pad.set_goal("Original goal")
+        dropped = pad.update("## Current Goal\nHijacked goal")
+        assert dropped == ["Current Goal"]
         text = pad.read()
-        assert "New goal text" in text
-        assert "Old goal text" not in text
+        assert "Original goal" in text
+        assert "Hijacked goal" not in text
 
-    def test_multi_section_patch(self, tmp_path):
+    def test_notes_patch_still_replaces_notes(self, tmp_path):
         pad = make(tmp_path)
-        pad.update(
-            "## Current Goal\nReach Viridian City\n"
-            "## Sub-goal Stack\n- exit the house\n- head north"
+        dropped = pad.update("## Notes\n- the door is on the south wall")
+        assert dropped == []
+        assert "- the door is on the south wall" in pad.read()
+
+    def test_mixed_patch_applies_notes_drops_the_rest(self, tmp_path):
+        pad = make(tmp_path)
+        dropped = pad.update(
+            "## Notes\n- hallway explored\n"
+            "## Current Goal\nNew goal\n## Sub-goal Stack\n- nope"
         )
+        assert sorted(dropped) == ["Current Goal", "Sub-goal Stack"]
         text = pad.read()
-        assert "Reach Viridian City" in text
-        assert "- exit the house" in text
-        assert "- head north" in text
+        assert "- hallway explored" in text
+        assert "New goal" not in text
 
     def test_notes_ring_buffer_caps(self, tmp_path):
         pad = make(tmp_path, max_notes=3)
@@ -101,7 +104,7 @@ class TestRecordStep:
 class TestPersistence:
     def test_reload_roundtrip(self, tmp_path):
         pad = make(tmp_path)
-        pad.update("## Current Goal\nFind Professor Oak")
+        pad.set_goal("Find Professor Oak")
         pad.update("the door is at J3")
         pad.record_step("step 1: MOVE_RIGHT x2")
 
@@ -126,3 +129,49 @@ class TestSetGoal:
         pad = make(tmp_path)
         pad.set_goal("Leave the bedroom and go downstairs")
         assert "Leave the bedroom and go downstairs" in pad.read()
+
+
+class TestPlannerOwnedSections:
+    def test_fresh_pad_has_milestones_section(self, tmp_path):
+        assert "## Milestones" in make(tmp_path).read()
+
+    def test_set_subgoals(self, tmp_path):
+        pad = make(tmp_path)
+        pad.set_subgoals(["exit the house", "find the lab"])
+        text = pad.read()
+        assert "- exit the house" in text
+        assert "- find the lab" in text
+
+    def test_set_subgoals_replaces(self, tmp_path):
+        pad = make(tmp_path)
+        pad.set_subgoals(["old subgoal"])
+        pad.set_subgoals(["new subgoal"])
+        assert "old subgoal" not in pad.read()
+
+    def test_append_milestone_is_append_only(self, tmp_path):
+        pad = make(tmp_path)
+        pad.append_milestone("step 8: left the bedroom")
+        pad.append_milestone("step 31: left the house")
+        text = pad.read()
+        assert text.index("step 8") < text.index("step 31")
+
+    def test_milestones_never_trimmed(self, tmp_path):
+        # spec §3: the journal is long-term memory; ring buffers don't apply
+        pad = make(tmp_path, max_notes=2, max_steps=2)
+        for i in range(10):
+            pad.append_milestone(f"milestone {i}")
+        text = pad.read()
+        for i in range(10):
+            assert f"milestone {i}" in text
+
+    def test_current_goal_accessor(self, tmp_path):
+        pad = make(tmp_path)
+        assert pad.current_goal() == ""
+        pad.set_goal("Leave the bedroom")
+        assert pad.current_goal() == "Leave the bedroom"
+
+    def test_milestones_survive_reload(self, tmp_path):
+        pad = make(tmp_path)
+        pad.append_milestone("step 8: left the bedroom")
+        reloaded = Scratchpad(tmp_path / "pad.md")
+        assert "step 8: left the bedroom" in reloaded.read()

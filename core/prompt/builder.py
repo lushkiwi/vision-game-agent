@@ -79,7 +79,8 @@ GOAL STATUS — set "goal_status" every turn:
 SCRATCHPAD UPDATES via "scratchpad_update":
 - null = no change.
 - A plain sentence is appended to your Notes.
-- Include a markdown header "## Current Goal", "## Sub-goal Stack", or "## Notes" to rewrite that whole section.
+- Include the markdown header "## Notes" to rewrite that whole section.
+- The Current Goal, Sub-goal Stack, and Milestones sections are managed for you and cannot be edited here — report goal progress through "goal_status" instead.
 
 RESPONSE FORMAT — reply with ONLY one JSON object, no markdown fences, no commentary:
 {{"observation": "<what you see in the frame>", "reasoning": "<why these actions>", "scratchpad_update": null, "goal_status": "in_progress", "actions": [{{"action": "<ACTION>", "repeat": <{REPEAT_MIN}-{REPEAT_MAX}>}}]}}
