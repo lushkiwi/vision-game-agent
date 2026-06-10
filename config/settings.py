@@ -29,6 +29,8 @@ class Settings:
     # -- emulator (unattended relaunch, spec §6) --
     rom_path: str = ""                              # AGENT_ROM_PATH
     emulator_cmd: str = "/opt/homebrew/bin/mgba -3" # split + [rom_path] to relaunch
+    savestate_path: str = ""          # AGENT_SAVESTATE_PATH — mGBA .ss1 file; when set,
+                                      # checkpoints verify its mtime advanced (spec §5)
 
     # -- io --
     runs_dir: Path = Path("runs")
@@ -36,6 +38,10 @@ class Settings:
 
     # -- environment --
     headless: bool = False
+
+    # -- prompting / benchmark tier (BENCHMARK.md) --
+    map_memory: bool = True           # render the walked/bumped tile map into the actor
+                                      # prompt (Tier 1); AGENT_MAP_MEMORY=0 for Tier 0
 
 
 def _read_env_file(path: Path) -> dict[str, str]:
