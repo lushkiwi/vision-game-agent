@@ -10,6 +10,7 @@ from .scratchpad import (
     SUBGOAL_STACK,
     Scratchpad,
 )
+from .world_map import WorldTracker
 
 __all__ = [
     "ACTOR_SECTIONS",
@@ -20,4 +21,5 @@ __all__ = [
     "RECENT_STEPS",
     "SUBGOAL_STACK",
     "Scratchpad",
+    "WorldTracker",
 ]
