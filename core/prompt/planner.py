@@ -22,6 +22,7 @@ YOU RECEIVE:
 RULES FOR "next_goal":
 - A neutral, verifiable end-state, e.g. "You are standing outside the house" — never a direction.
 - NEVER include grid coordinates (like F3) or screen directions (like top-right); how to get there is the actor's job.
+- State it WITHOUT character or place names: "A starter Pokémon is in your party", NOT "Get a Pokémon from the professor" — names you put in the goal leak into the actor's perception of the screen. Keep names in "situation_summary".
 - One goal at a time; put follow-ups in "subgoals" (ordered, nearest first).
 - If the current goal should stand unchanged, return it verbatim in "next_goal".
 - If the same goal has failed repeatedly, change strategy: a different goal, or a meaningfully different statement of intent.

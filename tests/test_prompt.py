@@ -199,3 +199,11 @@ class TestPlannerPrompt:
             make_frame(), "pad", [], "t", game_knowledge="Warps trigger on step.")
         assert "GAME KNOWLEDGE" in messages[0]["content"]
         assert "Warps trigger on step." in messages[0]["content"]
+
+    def test_entity_light_goal_rule(self):
+        # session 7: a goal naming "Professor Oak" made the actor hallucinate
+        # Oak's lab — names leak from goal text into the actor's perception
+        rules = PLANNER_SYSTEM_PROMPT.split('RULES FOR "next_goal"')[1].split("MILESTONES")[0]
+        assert "character or place names" in rules
+        assert "situation_summary" in rules
+        assert "starter Pokémon is in your party" in rules
