@@ -77,6 +77,68 @@ class TestCheckpoint:
         assert mgr._last_step == 0
 
 
+class TouchingInput:
+    """press_hotkey actually writes the savestate file, like a healthy mGBA."""
+
+    def __init__(self, state_path):
+        self.state_path = state_path
+        self.pressed = []
+
+    def press_hotkey(self, name):
+        self.pressed.append(name)
+        existing = (self.state_path.read_bytes()
+                    if self.state_path.exists() else b"")
+        self.state_path.write_bytes(existing + b"x")
+
+
+class DeafInput:
+    """press_hotkey silently does nothing — a lost window / dead hotkey."""
+
+    def press_hotkey(self, name):
+        pass
+
+
+class TestSavestateVerification:
+    def test_checkpoint_verified_when_savestate_written(self, tmp_path):
+        pad = tmp_path / "pad.md"
+        pad.write_text("# pad")
+        state = tmp_path / "rom.ss1"
+        manager = CheckpointManager(tmp_path / "run", pad,
+                                    TouchingInput(state), every=1,
+                                    savestate_path=state)
+        assert manager.checkpoint(5) is True
+        assert (tmp_path / "run" / "checkpoint.json").is_file()
+
+    def test_checkpoint_skipped_when_savestate_stale(self, tmp_path):
+        pad = tmp_path / "pad.md"
+        pad.write_text("# pad")
+        state = tmp_path / "rom.ss1"
+        state.write_bytes(b"old")
+        manager = CheckpointManager(tmp_path / "run", pad, DeafInput(), every=1,
+                                    savestate_path=state, verify_timeout_s=0.05)
+        assert manager.checkpoint(5) is False
+        assert not (tmp_path / "run" / "checkpoint.json").is_file()
+
+    def test_skipped_verification_retries_and_recovers(self, tmp_path):
+        pad = tmp_path / "pad.md"
+        pad.write_text("# pad")
+        state = tmp_path / "rom.ss1"
+        state.write_bytes(b"old")
+        manager = CheckpointManager(tmp_path / "run", pad, DeafInput(), every=1,
+                                    savestate_path=state, verify_timeout_s=0.05)
+        assert manager.checkpoint(5) is False
+        manager.input = TouchingInput(state)
+        assert manager.checkpoint(6) is True
+
+    def test_no_savestate_path_keeps_legacy_behavior(self, tmp_path):
+        pad = tmp_path / "pad.md"
+        pad.write_text("# pad")
+        manager = CheckpointManager(tmp_path / "run", pad,
+                                    TouchingInput(tmp_path / "unused.ss1"),
+                                    every=1)
+        assert manager.checkpoint(5) is True
+
+
 class TestRestore:
     def test_restore_loads_state_and_scratchpad(self, tmp_path):
         mgr, pad, _ = make_manager(tmp_path)

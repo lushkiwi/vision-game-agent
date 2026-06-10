@@ -495,7 +495,8 @@ def main(argv=None) -> int:
         planner=Planner(client, scratchpad, game_knowledge=game_knowledge),
         lifecycle=GoalLifecycle(),
         checkpoints=CheckpointManager(run_dir, args.scratchpad, input_backend,
-                                      every=settings.checkpoint_every),
+                                      every=settings.checkpoint_every,
+                                      savestate_path=settings.savestate_path or None),
         session_header=build_session_header(
             settings, config, game_knowledge, resumed=bool(args.resume)),
     )
