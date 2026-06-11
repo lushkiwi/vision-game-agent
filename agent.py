@@ -78,6 +78,17 @@ SCREEN_CHECK_LINE = (
     "this check."
 )
 
+# Session 15: 100 steps "outdoors on a grassy path" while standing in the
+# bedroom, with 60+ void cells on screen the whole time. A void border IS
+# indoors, by construction — assert the scene axis the model hallucinates on.
+INDOOR_VOID_MIN_CELLS = 6
+INDOOR_CHECK_LINE = (
+    "SCENE CHECK: you are INDOORS in a room — out-of-bounds black void is "
+    "visible at the screen edges. This is NOT an outdoor area: any "
+    "grass-colored or path-colored tiles here are rugs and wooden flooring, "
+    "and any 'building' you think you see is furniture or a stairwell."
+)
+
 
 def _excerpt(text: str, limit: int = OBSERVATION_NOTE_CHARS) -> str:
     """Single-line excerpt truncated at a word boundary, not mid-sentence."""
@@ -208,13 +219,24 @@ class Agent:
             )
         self._frozen.observe(frame_change, box_open=box_open, ui_open=ui_open)
 
+        # Out-of-bounds void on this frame: feeds the indoor assertion, the
+        # map pre-marking, and the fade gate. A mostly-black frame is a warp/
+        # battle fade caught mid-transition — bridged, not interpreted: no
+        # scroll comparison (session 15: a fade double-counted one warp as
+        # two room changes), no wall marking, and _last_viewport is kept so
+        # the next real frame is compared against the pre-fade one.
+        void_cells = set()
+        if not box_open and not ui_open:
+            void_cells = detect_void_cells(viewport)
+        fade_frame = len(void_cells) > VOID_FADE_MAX_CELLS
+
         # tile-accurate proprioception: align prev/current viewports. Skipped
         # when any UI was up on either frame — boxes corrupt the alignment and
         # movement is locked under them anyway.
         scroll = None
         room_changed = False
         if (self._last_viewport is not None and not box_open and not ui_open
-                and not self._last_box_open):
+                and not self._last_box_open and not fade_frame):
             scroll = estimate_scroll(self._last_viewport, viewport)
             if not scroll.matched:
                 self.world.enter_new_room()
@@ -232,12 +254,9 @@ class Agent:
 
         # Void pre-marking (mechanical, not prompt — the prompt rule about
         # black areas exists and the model ignores it): out-of-bounds tiles
-        # become MAP MEMORY walls before the agent ever bumps them. Mostly-
-        # black frames are fades/transitions, not geometry — skipped.
-        if not box_open and not ui_open:
-            void_cells = detect_void_cells(viewport)
-            if void_cells and len(void_cells) <= VOID_FADE_MAX_CELLS:
-                self.world.mark_screen_walls(void_cells)
+        # become MAP MEMORY walls before the agent ever bumps them.
+        if void_cells and not fade_frame:
+            self.world.mark_screen_walls(void_cells)
 
         # Examined-object bookkeeping: a box that JUST opened after a PRESS_A
         # was an examination of the faced tile. Re-opening one is the same
@@ -325,7 +344,11 @@ class Agent:
         # Perception-anchoring: when neither box nor UI is open, assert absence
         # to override the model's imagination. Rendered outside the MOVEMENT
         # FEEDBACK header so it appears even on the first step (no prev frame).
-        screen_check = None if (box_open or ui_open) else SCREEN_CHECK_LINE
+        screen_check = None
+        if not (box_open or ui_open):
+            screen_check = SCREEN_CHECK_LINE
+            if len(void_cells) >= INDOOR_VOID_MIN_CELLS:
+                screen_check += "\n" + INDOOR_CHECK_LINE
 
         # prompt → infer (asyncio purely for timeout/cancellation, §8 note 4)
         messages, images = build_prompt(
@@ -364,7 +387,8 @@ class Agent:
         self.scratchpad.record_step(
             f"step {step_no}: {summary}" + (f" — {observation}" if observation else "")
         )
-        self._last_viewport = viewport
+        if not fade_frame:
+            self._last_viewport = viewport
         self._last_summary = summary
         self._last_actions = result.response.actions
         self._last_box_open = box_open

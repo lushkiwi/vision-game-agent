@@ -389,6 +389,39 @@ class TestScrollIntegration:
         asyncio.run(agent.step(1))
         assert agent.world.walls == set()
 
+    def test_fade_frame_bridges_one_transition(self, tmp_path):
+        # session 15: the stairs warp counted as rooms 3 AND 4 because the
+        # mid-fade black frame produced its own "scene change" — the fade
+        # must be bridged, comparing the next real frame to the pre-fade one
+        world, other = patterned_world(), patterned_world(seed=99)
+        black = Image.new("RGB", (240, 160), (0, 0, 0))
+        agent, _ = self.make_sequence_agent(
+            tmp_path, [window(world, 5, 5), black, window(other, 5, 5)])
+        asyncio.run(agent.run(max_steps=3))
+        records = [json.loads(l) for l in
+                   (tmp_path / "run" / "trace.jsonl").read_text().splitlines()]
+        events = [r for r in records if r["type"] == "world_event"]
+        assert len(events) == 1
+        assert agent.world.room_no == 2
+
+    def test_indoor_assertion_when_void_visible(self, tmp_path):
+        # session 15: 100 steps "outdoors on a grassy path" while standing in
+        # the bedroom — with 60+ void cells on screen the whole time. A void
+        # border IS indoors, by construction; assert it.
+        frame = window(patterned_world(), 5, 5).copy()
+        frame.paste(Image.new("RGB", (32, 160), (0, 0, 0)), (0, 0))
+        agent, client = self.make_sequence_agent(tmp_path, [frame])
+        asyncio.run(agent.step(1))
+        user = client.seen_messages[0][-1]["content"]
+        assert "you are INDOORS" in user
+        assert "NOT an outdoor area" in user
+
+    def test_no_indoor_assertion_without_void(self, tmp_path):
+        flat = Image.new("RGB", (240, 160), (80, 120, 80))
+        agent, client = self.make_sequence_agent(tmp_path, [flat])
+        asyncio.run(agent.step(1))
+        assert "you are INDOORS" not in client.seen_messages[0][-1]["content"]
+
     def test_room_change_consults_planner_after_hysteresis(self, tmp_path):
         from core.goals import PlanOutcome
         from core.llm import ChatResult
