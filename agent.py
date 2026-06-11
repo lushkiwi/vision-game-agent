@@ -173,6 +173,8 @@ class Agent:
         self._last_actions = []        # previous step's ActionCommands
         self._last_box_open = False    # dialogue box state last step
         self._facing = None            # direction of the last MOVE/FACE executed
+        self._transition_pending = False  # one unmatched frame seen, awaiting a 2nd
+        self._last_was_fade = False    # previous frame was a warp/battle fade
         self.world = WorldTracker()    # dead-reckoned per-room map
         self._frozen = FrozenFrameWatchdog()   # §6 watchdog 3
         if session_header is not None:
@@ -233,17 +235,30 @@ class Agent:
         # tile-accurate proprioception: align prev/current viewports. Skipped
         # when any UI was up on either frame — boxes corrupt the alignment and
         # movement is locked under them anyway.
+        #
+        # A single unmatched frame is only SUSPECTED, not confirmed: a big
+        # diagonal walk in an NPC-busy room can hit ~47% residual and read as
+        # a false scene change (session 17). A real warp is corroborated — by
+        # a preceding fade, or by a second consecutive unmatched frame — so we
+        # hold the anchor and decide next step.
         scroll = None
         room_changed = False
+        suspected = False
         if (self._last_viewport is not None and not box_open and not ui_open
                 and not self._last_box_open and not fade_frame):
             scroll = estimate_scroll(self._last_viewport, viewport)
             if not scroll.matched:
-                self.world.enter_new_room()
-                room_changed = True
+                if self._transition_pending or self._last_was_fade:
+                    self.world.enter_new_room()
+                    room_changed = True
+                    self._transition_pending = False
+                else:
+                    suspected = True
+                    self._transition_pending = True
             else:
+                self._transition_pending = False
                 self._apply_movement(scroll)
-            if self.lifecycle is not None:
+            if self.lifecycle is not None and not suspected:
                 # a room transition counts as movement; the streak is about
                 # going nowhere, not about staying in one room
                 self.lifecycle.note_movement(
@@ -387,8 +402,11 @@ class Agent:
         self.scratchpad.record_step(
             f"step {step_no}: {summary}" + (f" — {observation}" if observation else "")
         )
-        if not fade_frame:
+        # keep the anchor across a fade or a suspected (held) transition so the
+        # next real frame is compared to the pre-event frame, not the ambiguous one
+        if not fade_frame and not suspected:
             self._last_viewport = viewport
+        self._last_was_fade = fade_frame
         self._last_summary = summary
         self._last_actions = result.response.actions
         self._last_box_open = box_open

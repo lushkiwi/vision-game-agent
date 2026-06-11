@@ -224,16 +224,40 @@ class TestFrozenFrameWatchdog:
         assert dog.limit == 10
 
 
+class _StaticCapture:
+    """Returns one constant frame — enough for the liveness probe (which then
+    sees no change and reports the game unresponsive) and for arg-eval of the
+    capture-verified relaunch path."""
+
+    def find_window(self, title_pattern="mGBA"):
+        pass
+
+    def capture_frame(self):
+        return None
+
+    def crop_to_viewport(self, frame):
+        from PIL import Image
+        return Image.new("RGB", (240, 160), (80, 120, 80))
+
+
+class _ProbeInput(HotkeyInput):
+    def execute(self, action, repeat=1):
+        self.hotkeys_pressed.append(("execute", str(action)))
+
+
 class ScriptedAgent:
     """Stands in for Agent: .step() plays a scripted list of effects."""
 
     def __init__(self, script):
+        from config import Settings
         self.script = list(script)     # items: "ok" or an Exception instance
         self.steps_run = []
         self.planner = None
         self.lifecycle = None
         self.scratchpad = None
-        self.input = HotkeyInput()
+        self.input = _ProbeInput()
+        self.capture = _StaticCapture()
+        self.settings = Settings()
 
     async def step(self, step_no):
         effect = self.script.pop(0) if self.script else "ok"
@@ -366,6 +390,65 @@ class TestFalseHangProbe:
         asyncio.run(supervised_run(agent, None, max_steps=1))
         assert relaunches == [1]
         assert agent.steps_run == [1]
+
+
+class TestVerifiedLoadstate:
+    """Overnight crash-recovery: a relaunched mGBA boots to the TITLE screen,
+    so loadstate must actually jump into the game — a silent failure strands
+    the agent capturing the title screen for the rest of the run."""
+
+    def _imports(self):
+        import core.runner.supervisor as sup
+        from core.input import AgentAction
+        return sup, AgentAction
+
+    def test_loadstate_retries_until_frame_is_in_game(self, monkeypatch):
+        from PIL import Image
+        sup, _ = self._imports()
+        title = Image.new("RGB", (240, 160), (0, 0, 0))      # title/boot: near-uniform
+        ingame = Image.new("RGB", (240, 160), (20, 20, 20))  # textured overworld
+        ingame.paste(Image.new("RGB", (40, 40), (240, 240, 240)), (100, 60))
+        frames = [title, ingame]                              # loads on the 2nd press
+
+        class Cap:
+            def __init__(self): self.i = -1
+            def find_window(self, t="mGBA"): pass
+            def capture_frame(self): return None
+            def crop_to_viewport(self, f):
+                self.i += 1
+                return frames[min(self.i, len(frames) - 1)]
+
+        class Inp:
+            def __init__(self): self.loads = 0
+            def press_hotkey(self, name): self.loads += 1
+
+        cap, inp = Cap(), Inp()
+        ok = sup.load_state_verified(cap, inp, _Settings(), attempts=3)
+        assert ok is True
+        assert inp.loads == 2
+
+    def test_loadstate_gives_up_after_attempts(self, monkeypatch):
+        from PIL import Image
+        sup, _ = self._imports()
+        title = Image.new("RGB", (240, 160), (0, 0, 0))
+
+        class Cap:
+            def find_window(self, t="mGBA"): pass
+            def capture_frame(self): return None
+            def crop_to_viewport(self, f): return title
+
+        class Inp:
+            def __init__(self): self.loads = 0
+            def press_hotkey(self, name): self.loads += 1
+
+        inp = Inp()
+        ok = sup.load_state_verified(Cap(), inp, _Settings(), attempts=3)
+        assert ok is False
+        assert inp.loads == 3
+
+
+class _Settings:
+    window_title = "mGBA"
 
 
 class TestExponentialBackoff:

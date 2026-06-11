@@ -206,19 +206,22 @@ class TestScrollIntegration:
         assert (1, 0) in agent.world.walls       # VALID_REPLY walks MOVE_RIGHT x2
 
     def test_scene_change_writes_world_event_and_milestone(self, tmp_path):
+        # two consecutive unmatched frames confirm a transition (one is only
+        # suspected — a busy-room walk can read as a false scene change)
         world, other = patterned_world(), patterned_world(seed=99)
         agent, client = self.make_sequence_agent(
-            tmp_path, [window(world, 5, 5), window(other, 5, 5)])
-        asyncio.run(agent.run(max_steps=2))
-        second_user = client.seen_messages[1][-1]["content"]
-        assert "SCENE CHANGED" in second_user
+            tmp_path, [window(world, 5, 5), window(other, 5, 5),
+                       window(other, 6, 6)])
+        asyncio.run(agent.run(max_steps=3))
+        third_user = client.seen_messages[2][-1]["content"]
+        assert "SCENE CHANGED" in third_user
         records = [json.loads(l) for l in
                    (tmp_path / "run" / "trace.jsonl").read_text().splitlines()]
         events = [r for r in records if r["type"] == "world_event"]
         assert len(events) == 1
         assert events[0]["event"] == "room_change"
         assert events[0]["room_no"] == 2
-        assert events[0]["step"] == 2
+        assert events[0]["step"] == 3
         assert agent.world.room_no == 2
         assert "entered a new area (room 2)" in agent.scratchpad.read()
 
@@ -389,6 +392,33 @@ class TestScrollIntegration:
         asyncio.run(agent.step(1))
         assert agent.world.walls == set()
 
+    def test_single_unmatched_frame_is_not_a_transition(self, tmp_path):
+        # session 17: a big diagonal walk in a busy room hit 47% residual on
+        # one frame — a false "scene change" that reset the map. One unmatched
+        # frame is suspected, not confirmed.
+        world, other = patterned_world(), patterned_world(seed=99)
+        # frame 3 matches frame 1 again (the "busy" frame was a one-off)
+        agent, _ = self.make_sequence_agent(
+            tmp_path, [window(world, 5, 5), window(other, 2, 2),
+                       window(world, 6, 5)])
+        asyncio.run(agent.run(max_steps=3))
+        records = [json.loads(l) for l in
+                   (tmp_path / "run" / "trace.jsonl").read_text().splitlines()]
+        assert [r for r in records if r["type"] == "world_event"] == []
+        assert agent.world.room_no == 1
+
+    def test_two_consecutive_unmatched_confirms_transition(self, tmp_path):
+        world, other = patterned_world(), patterned_world(seed=99)
+        agent, _ = self.make_sequence_agent(
+            tmp_path, [window(world, 5, 5), window(other, 2, 2),
+                       window(other, 3, 3)])
+        asyncio.run(agent.run(max_steps=3))
+        events = [json.loads(l) for l in
+                  (tmp_path / "run" / "trace.jsonl").read_text().splitlines()
+                  if json.loads(l)["type"] == "world_event"]
+        assert len(events) == 1
+        assert agent.world.room_no == 2
+
     def test_fade_frame_bridges_one_transition(self, tmp_path):
         # session 15: the stairs warp counted as rooms 3 AND 4 because the
         # mid-fade black frame produced its own "scene change" — the fade
@@ -441,8 +471,9 @@ class TestScrollIntegration:
                                    chat=ChatResult(planner_fallback(), "", 0, []))
 
         world, other = patterned_world(), patterned_world(seed=99)
-        # 6 frames: 5 quiet steps, then a scene change on step 6
-        frames = [window(world, 5, 5)] * 5 + [window(other, 5, 5)]
+        # 5 quiet steps, then two consecutive unmatched frames confirm a change
+        frames = [window(world, 5, 5)] * 5 + [window(other, 5, 5),
+                                              window(other, 6, 6)]
         client = FakeChatClient([VALID_REPLY])
         agent = Agent(
             settings=Settings(),
@@ -453,7 +484,7 @@ class TestScrollIntegration:
             planner=FakePlanner(), lifecycle=GoalLifecycle(),
         )
         agent.scratchpad.set_goal("seeded goal")   # suppress cold-open planning
-        asyncio.run(agent.run(max_steps=6))
+        asyncio.run(agent.run(max_steps=7))
         assert len(agent.planner.contexts) == 1
         assert "new room" in agent.planner.contexts[0]
         planner_records = [

@@ -28,6 +28,11 @@ FROZEN_RATIO = 0.001
 FROZEN_STEPS = 10
 PROBE_ALIVE_RATIO = 0.01    # START opens the pause menu ≈ 20%+ of the frame
 
+# A loaded in-game frame is textured (many distinct luma values); a title or
+# boot screen is near-uniform. Used to confirm loadstate actually took.
+INGAME_MIN_LUMA_SPREAD = 24
+LOADSTATE_ATTEMPTS = 3
+
 
 class EmulatorFrozenError(RuntimeError):
     """Consecutive unchanged frames with no dialogue box: presumed hang."""
@@ -78,16 +83,43 @@ def emulator_alive_probe(agent) -> bool:
     return frame_change_ratio(before, after) >= PROBE_ALIVE_RATIO
 
 
+def _ingame_frame(viewport) -> bool:
+    """A loaded overworld frame is textured; a title/boot screen is flat."""
+    extrema = viewport.convert("L").getextrema()
+    return (extrema[1] - extrema[0]) >= INGAME_MIN_LUMA_SPREAD
+
+
+def load_state_verified(capture, input_backend, settings, *,
+                        attempts: int = LOADSTATE_ATTEMPTS) -> bool:
+    """Press loadstate until the frame is a real in-game scene, not the
+    title/boot screen a fresh relaunch lands on (session 17: a silent
+    loadstate failure strands the agent capturing the title for the run).
+    Returns True once an in-game frame appears, False if every attempt fails."""
+    for _ in range(attempts):
+        input_backend.press_hotkey("loadstate")
+        capture.find_window(settings.window_title)
+        if _ingame_frame(capture.crop_to_viewport(capture.capture_frame())):
+            return True
+    return False
+
+
 def relaunch_emulator(settings, input_backend, *,
-                      boot_wait_s: float = BOOT_WAIT_S) -> None:
-    """Spawn mGBA with the configured ROM and reload save-state slot 1."""
+                      boot_wait_s: float = BOOT_WAIT_S, capture=None) -> None:
+    """Spawn mGBA with the configured ROM and reload save-state slot 1.
+    When a capture backend is supplied, loadstate is frame-verified so an
+    unattended relaunch can't silently strand on the title screen."""
     if not settings.rom_path:
         raise RuntimeError(
             "AGENT_ROM_PATH is not set — cannot relaunch mGBA unattended")
     cmd = [*shlex.split(settings.emulator_cmd), settings.rom_path]
     subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(boot_wait_s)
-    input_backend.press_hotkey("loadstate")
+    if capture is not None:
+        if not load_state_verified(capture, input_backend, settings):
+            print("[supervisor] WARNING: loadstate did not reach an in-game "
+                  "frame after relaunch")
+    else:
+        input_backend.press_hotkey("loadstate")
 
 
 async def supervised_run(agent, settings, *, max_steps: int | None = None,
@@ -133,7 +165,7 @@ async def supervised_run(agent, settings, *, max_steps: int | None = None,
             try:
                 await asyncio.to_thread(
                     relaunch_emulator, settings, agent.input,
-                    boot_wait_s=boot_wait_s,
+                    boot_wait_s=boot_wait_s, capture=agent.capture,
                 )
             except RuntimeError:
                 raise   # no ROM path configured — permanently broken, fail fast
