@@ -302,8 +302,30 @@ TDD-first per `docs/superpowers/plans/2026-06-10-benchmark-hardening.md`; **336 
         scene changes, world map renders the walked row correctly. Real finding: **MOVE_X x2
         sometimes walks 3 tiles** (held-key buffering) — the estimator reports the truth, which is
         the design; per-repeat hold tuning is a future nicety.
-- [ ] Next: first long-budget Tier-1 session (MAP MEMORY live); battle/naming-screen frame
-      calibration via `calibrate_detectors.py` before the first overnight run.
+- [x] **Sessions 12-17 (2026-06-10/11): the 30-minute-run campaign.** Each session died on a NEW
+      failure mode; each got a mechanical fix (see commits):
+      - S12: corner-stuck pressing A at a phantom NPC → wall inference on mixed batches, fruitless-A
+        assertion, MOVEMENT_STUCK trigger, role-word goal lint.
+      - S13: top-right corner + 2 false "hung emulator" relaunches → void tiles pre-marked as map
+        walls; START liveness probe before relaunch.
+      - S14: 67 A-presses on the bedroom NES (real text each time) → examined-tile memory ('o' on
+        the map), same-text assertion, INTERACTION_LOOP trigger.
+      - S15 (201 steps, score 3): LEFT THE BEDROOM autonomously at step 101 (project first), then
+        relapsed: 100 steps navigating a hallucinated "grassy outdoor path" (= rug/floor/stairwell)
+        → INDOOR SCENE CHECK from void cells; warp fades bridged (one warp = one transition).
+      - S16: model A/B aborted — `26B-A4B-qat-mxfp4` crashes oMLX on prompts >~800 tokens
+        (deterministic; TurboQuant additionally breaks vision; works via image_url content parts
+        only), `12B-qat-6bit` crashes intermittently (10 drops/12 min). OptiQ-4bit: 0 drops ever.
+      - S17 (207 steps, OptiQ + full stack): **ZERO hallucinated-scene steps (was 100/201)**,
+        accurate indoor reads all run, reached the ground floor and spent ~150 steps hunting the
+        front door (never stepped on the exit mat). 0 retries, 0 false relaunches.
+- [ ] Known next gaps (S17 evidence): loadstate is unverified (session start positions can drift —
+      benchmark protocol hole); scroll MATCH_MAX_RESIDUAL=0.20 is brittle in NPC-busy rooms (one
+      false transition at 47% residual downstairs); warp oscillation (5 transitions in 17 steps —
+      the just-arrived-through warp tile should be marked on the fresh room map); door-mat warp
+      entry remains the navigation wall (as in sessions 1-9, one room further along).
+- [ ] Next: longer-budget run; battle/naming-screen frame calibration via `calibrate_detectors.py`
+      before the first overnight run.
 
 ## Phase 4 — Other Platforms (baselines stubbed — Milestone 11)
 - [x] Windows backend stubs + §3.1 factory routing + ABC contract tests (Milestone 11)
