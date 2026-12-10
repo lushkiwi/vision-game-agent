@@ -11,10 +11,34 @@ is not scroll-measured (the box corrupts the diff), so the map can drift one
 tile in rare cases — it is advisory memory, never ground truth.
 """
 
-from core.capture.base import COLUMN_LABELS, GRID_COLS, GRID_ROWS
+from core.capture.base import COLUMN_LABELS, GRID_COLS, GRID_ROWS, TILE_PX
 
 PLAYER_SCREEN_COL = 7   # 0-indexed column H
 PLAYER_SCREEN_ROW = 4   # 0-indexed row 5 → the prompt's "you are at H5/H6"
+
+# Room re-identification (session 18: the same two rooms were allocated
+# numbers 2-30 across 29 stair transits, wiping MAP MEMORY each time).
+# A room's fingerprint is its entry frame's per-cell mean luma. Re-entering
+# through the same door reproduces the same camera position, so re-entry
+# frames are near-identical: measured on the session-18 corpus, same-door
+# re-entries differ by ≤0.1 mean luma per cell, different rooms by ≥4.8.
+# The threshold guards the dangerous direction — merging two DIFFERENT
+# rooms corrupts the map; a missed match merely costs a fresh number.
+ROOM_MATCH_MAX_DIFF = 2.0
+
+
+def _cell_luma_vector(viewport) -> list[float]:
+    """Per-tile-cell mean luma over the 15x10 screen grid (240x160 frame)."""
+    gray = viewport.convert("L")
+    vector = []
+    for row in range(GRID_ROWS):
+        for col in range(GRID_COLS):
+            cell = gray.crop((col * TILE_PX, row * TILE_PX,
+                              (col + 1) * TILE_PX, (row + 1) * TILE_PX))
+            histogram = cell.histogram()
+            vector.append(sum(luma * count for luma, count
+                              in enumerate(histogram)) / (TILE_PX * TILE_PX))
+    return vector
 
 
 class WorldTracker:
@@ -22,6 +46,11 @@ class WorldTracker:
 
     def __init__(self):
         self.room_no = 1
+        self.last_entry_was_revisit = False
+        self._rooms: dict[int, dict] = {}    # archived per-room state
+        self._next_room_no = 2
+        self._fingerprint: list[float] | None = None
+        self._fp_pos = (0, 0)                # player tile when fingerprinted
         self._reset_room()
 
     def _reset_room(self) -> None:
@@ -69,12 +98,68 @@ class WorldTracker:
             self.walls.add((self.x + col - PLAYER_SCREEN_COL,
                             self.y + row - PLAYER_SCREEN_ROW))
 
-    def enter_new_room(self) -> int:
-        """Scene transition: archive nothing, start a fresh map. Returns the
-        new room number (rooms are counted, not recognized)."""
-        self.room_no += 1
+    def seed_fingerprint(self, viewport) -> None:
+        """Fingerprint the CURRENT room from this frame — used once at
+        session start (rooms entered later are fingerprinted by
+        enter_new_room). No-op when the room already has one."""
+        if self._fingerprint is None:
+            self._fingerprint = _cell_luma_vector(viewport)
+            self._fp_pos = (self.x, self.y)
+
+    def enter_new_room(self, viewport=None) -> int:
+        """Scene transition: archive the room being left, then either
+        RECOGNIZE the destination (same-door re-entry: its entry frame
+        matches an archived fingerprint → that room's map resumes, the
+        player standing on its entry tile) or start a fresh map under a
+        never-reused number. A room re-entered through a DIFFERENT door
+        gets a separate number — its entry frame is a different camera
+        position (documented, accepted: bounded by door count, not by
+        transit count)."""
+        self._rooms[self.room_no] = {
+            "fingerprint": self._fingerprint, "fp_pos": self._fp_pos,
+            "visited": self.visited, "walls": self.walls,
+            "examined": self.examined,
+        }
+        matched = self._match_room(viewport)
+        if matched is not None:
+            state = self._rooms[matched]
+            self.room_no = matched
+            self.last_entry_was_revisit = True
+            self._fingerprint = state["fingerprint"]
+            self._fp_pos = state["fp_pos"]
+            self.x, self.y = state["fp_pos"]
+            self.visited = state["visited"]
+            self.visited.add((self.x, self.y))
+            self.walls = state["walls"]
+            self.examined = state["examined"]
+            return self.room_no
+        self.room_no = self._next_room_no
+        self._next_room_no += 1
+        self.last_entry_was_revisit = False
         self._reset_room()
+        self._fingerprint = (None if viewport is None
+                             else _cell_luma_vector(viewport))
+        self._fp_pos = (0, 0)
         return self.room_no
+
+    def _match_room(self, viewport) -> int | None:
+        """The archived room whose entry fingerprint this frame matches,
+        or None. Closest match wins, gated by ROOM_MATCH_MAX_DIFF."""
+        if viewport is None:
+            return None
+        fingerprint = _cell_luma_vector(viewport)
+        best_no, best_diff = None, None
+        for room_no, state in self._rooms.items():
+            archived = state["fingerprint"]
+            if archived is None:
+                continue
+            diff = (sum(abs(a - b) for a, b in zip(fingerprint, archived))
+                    / len(fingerprint))
+            if best_diff is None or diff < best_diff:
+                best_no, best_diff = room_no, diff
+        if best_diff is not None and best_diff <= ROOM_MATCH_MAX_DIFF:
+            return best_no
+        return None
 
     def render_screen_map(self) -> str:
         """The visible 15x10 window of this room's discovered tiles, aligned

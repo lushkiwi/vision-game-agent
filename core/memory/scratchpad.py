@@ -129,7 +129,11 @@ class Scratchpad:
     # ------------------------------------------------------------ internals
 
     def _append_note(self, text: str) -> None:
-        self._sections[NOTES].append(f"- {' '.join(text.split())}")
+        # exact-duplicate notes are dropped (session 18: the same "reached
+        # the westernmost point" line accumulated verbatim — context waste)
+        line = f"- {' '.join(text.split())}"
+        if line not in self._sections[NOTES]:
+            self._sections[NOTES].append(line)
 
     def _trim(self) -> None:
         self._sections[NOTES] = self._sections[NOTES][-self.max_notes:]

@@ -187,3 +187,21 @@ class TestPlannerOwnedSections:
         pad.append_milestone("step 8: left the bedroom")
         reloaded = Scratchpad(tmp_path / "pad.md")
         assert "step 8: left the bedroom" in reloaded.read()
+
+
+class TestNoteDedupe:
+    def test_duplicate_note_is_not_appended_twice(self, tmp_path):
+        """Session 18: Notes carried the same 'Reached the westernmost
+        point' line verbatim multiple times — pure context waste."""
+        pad = Scratchpad(tmp_path / "pad.md")
+        pad.update("Reached the westernmost point (column A is a wall).")
+        pad.update("Reached the  westernmost point (column A is a wall).")
+        assert pad.read().count("Reached the westernmost point") == 1
+
+    def test_distinct_notes_still_append(self, tmp_path):
+        pad = Scratchpad(tmp_path / "pad.md")
+        pad.update("North wall confirmed blocked.")
+        pad.update("South exit found.")
+        text = pad.read()
+        assert "North wall confirmed blocked." in text
+        assert "South exit found." in text

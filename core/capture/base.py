@@ -81,7 +81,13 @@ TEXT_BOX_MIN_WHITE_FRACTION = 0.5
 # Note: small yes/no popups (~4-6% of frame) fall below the fraction gate —
 # FireRed always pairs them with an open dialogue band, which detect_text_box
 # catches first.
-UI_WHITE_LUMA = 220
+# UI_WHITE_LUMA recalibration 2026-06-11 (session 18 overnight frames):
+# Pallet Town house siding is luma ~224-251 and forms a 5x3-cell block — at
+# the old gate of 220 the detector fired on EVERY outdoor frame (1,705
+# straight steps → a 4.2-hour menu-toggle soft-lock). Real menu/dialogue
+# interiors render at exactly 255 in mGBA captures (dialogue band 95.2%
+# ≥255; outdoor frames 0.0% ≥252). 250 splits the bands with margin.
+UI_WHITE_LUMA = 250
 UI_WHITE_FRACTION = 0.10
 UI_CELL_WHITE_FRACTION = 0.55   # a tile cell counts as "UI white" above this
 UI_BLOCK_COLS = 4

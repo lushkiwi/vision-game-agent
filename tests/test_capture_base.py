@@ -236,10 +236,11 @@ def _floor_frame():
 
 def _with_text_box(frame):
     """Paint the standard message box: white interior strip across the
-    bottom three tile-rows, dark border."""
+    bottom three tile-rows, dark border. Interior is 255 — measured level
+    of real mGBA-captured FireRed UI whites (session 18 calibration)."""
     boxed = frame.copy()
     boxed.paste(Image.new("RGB", (GBA_WIDTH - 12, 42), (40, 56, 64)), (6, 114))
-    boxed.paste(Image.new("RGB", (GBA_WIDTH - 20, 34), (248, 248, 248)), (10, 118))
+    boxed.paste(Image.new("RGB", (GBA_WIDTH - 20, 34), (255, 255, 255)), (10, 118))
     return boxed
 
 
@@ -320,8 +321,9 @@ def test_ui_overlay_side_menu_panel_is_true():
     """
     from core.capture.base import detect_ui_overlay
     frame = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (80, 120, 80))
-    # Right-side menu panel (e.g. FireRed battle menu or item list)
-    frame.paste(Image.new("RGB", (80, 100), (248, 248, 248)), (150, 10))
+    # Right-side menu panel (e.g. FireRed battle menu or item list);
+    # interior 255 = measured real mGBA UI white (session 18 calibration)
+    frame.paste(Image.new("RGB", (80, 100), (255, 255, 255)), (150, 10))
     assert detect_ui_overlay(frame) is True
 
 
@@ -371,4 +373,23 @@ def test_ui_overlay_white_furniture_blocks_too_small_to_be_ui():
     for y in range(64, 96, 2):
         for x in range(0, GBA_WIDTH, 3):
             frame.putpixel((x, y), (250, 250, 250))
+    assert detect_ui_overlay(frame) is False
+
+
+def test_ui_overlay_outdoor_house_siding_is_false():
+    """Pallet Town house siding — a large LIGHT-GRAY block (luma ~236, GBA
+    palette whites top out at 251 outdoors) — must not read as a UI panel.
+
+    Session 18 (2026-06-11, overnight): the detector fired on every outdoor
+    frame for 1,705 consecutive steps; the withheld SCREEN CHECK absence
+    assertion let the model hallucinate a pause menu onto clean overworld
+    frames and toggle START for 4.2 hours. Real menu/dialogue interiors
+    render at luma 255 in mGBA captures; siding stays ≤251 — the white gate
+    must sit between them.
+    """
+    from core.capture.base import detect_ui_overlay
+    frame = Image.new("RGB", (GBA_WIDTH, GBA_HEIGHT), (96, 160, 96))
+    # house wall: 80x56 px (5x3.5 tile cells) of light-gray siding = 11.7%
+    # of the frame — over the 10% fraction gate, solid 4x2+ cell block
+    frame.paste(Image.new("RGB", (80, 56), (236, 236, 236)), (32, 64))
     assert detect_ui_overlay(frame) is False

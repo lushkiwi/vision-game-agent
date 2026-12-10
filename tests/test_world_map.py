@@ -88,3 +88,94 @@ class TestRender:
         t.mark_wall(0, -1)            # the object blocks walking
         t.mark_examined(0, -1)        # and has been examined
         assert row(t.render_screen_map(), 4)[7] == "o"   # H4, above the player
+
+
+def _room_frame(luma: int):
+    """A solid 240x160 'room' whose every cell means `luma` — two frames
+    differing by more than ROOM_MATCH_MAX_DIFF read as different rooms."""
+    from PIL import Image
+    return Image.new("RGB", (240, 160), (luma, luma, luma))
+
+
+def _with_npc_drift(frame):
+    """The same room a few minutes later: an NPC sprite moved one tile.
+    A 16x16 cell changing by 60 luma shifts the whole-frame mean cell
+    difference by only 60/150 = 0.4 — well under the match threshold."""
+    drifted = frame.copy()
+    from PIL import Image
+    drifted.paste(Image.new("RGB", (16, 16), (40, 40, 40)), (96, 64))
+    return drifted
+
+
+class TestRoomReidentification:
+    """Session 18 (2026-06-11): the same two rooms were allocated numbers
+    2-30 across 29 stair transits, wiping MAP MEMORY each time. Rooms are
+    fingerprinted by their entry frame (per-cell mean luma): re-entering
+    through the same door reproduces the same camera position, so same-door
+    re-entries measured ≤0.1 mean cell difference on the session-18 corpus
+    while different rooms measured ≥4.8."""
+
+    def test_reentry_through_same_door_restores_the_map(self):
+        t = WorldTracker()
+        room_b = _room_frame(150)
+        assert t.enter_new_room(room_b) == 2
+        t.advance(2, 0)
+        t.mark_wall(1, 0)
+        t.mark_examined(0, -1)
+        walls, visited = set(t.walls), set(t.visited)
+
+        assert t.enter_new_room(_room_frame(100)) == 3      # somewhere else
+        assert t.enter_new_room(_with_npc_drift(room_b)) == 2   # back again
+
+        assert t.room_no == 2
+        assert t.walls == walls
+        assert visited <= t.visited
+        assert (2, -1) in t.examined            # examined memory survived
+        assert (t.x, t.y) == (0, 0)             # same door = same entry tile
+
+    def test_unrecognized_frame_allocates_a_fresh_number(self):
+        t = WorldTracker()
+        assert t.enter_new_room(_room_frame(60)) == 2
+        assert t.enter_new_room(_room_frame(120)) == 3
+        assert t.enter_new_room(_room_frame(180)) == 4
+
+    def test_no_viewport_never_matches(self):
+        t = WorldTracker()
+        assert t.enter_new_room() == 2
+        assert t.enter_new_room() == 3
+
+    def test_room_numbers_are_never_reused(self):
+        t = WorldTracker()
+        room_b = _room_frame(150)
+        assert t.enter_new_room(room_b) == 2
+        assert t.enter_new_room(_room_frame(100)) == 3
+        assert t.enter_new_room(room_b) == 2
+        assert t.enter_new_room(_room_frame(200)) == 4
+
+    def test_seeded_room_one_is_recognized_on_return(self):
+        t = WorldTracker()
+        start = _room_frame(90)
+        t.seed_fingerprint(start)
+        t.advance(0, 2)
+        assert t.enter_new_room(_room_frame(150)) == 2
+        assert t.enter_new_room(_with_npc_drift(start)) == 1
+        # restored to where the fingerprint was taken, not to (0, 0):
+        # the seed frame was captured at the session-start tile
+        assert (t.x, t.y) == (0, 0)
+
+    def test_seed_fingerprint_is_idempotent(self):
+        t = WorldTracker()
+        t.seed_fingerprint(_room_frame(90))
+        t.seed_fingerprint(_room_frame(200))    # already fingerprinted: no-op
+        assert t.enter_new_room(_room_frame(150)) == 2
+        assert t.enter_new_room(_room_frame(90)) == 1
+
+    def test_revisit_flag_distinguishes_known_rooms(self):
+        t = WorldTracker()
+        room_b = _room_frame(150)
+        t.enter_new_room(room_b)
+        assert t.last_entry_was_revisit is False
+        t.enter_new_room(_room_frame(100))
+        assert t.last_entry_was_revisit is False
+        t.enter_new_room(room_b)
+        assert t.last_entry_was_revisit is True

@@ -890,13 +890,20 @@ class TestScreenCheck:
         asyncio.run(agent.step(1))
         assert "SCREEN CHECK" not in client.seen_messages[0][-1]["content"]
 
-    def test_menu_frame_reports_ui_panel(self, tmp_path):
-        """Side-menu white rect (80×100 px = 20.8%) triggers ui_open branch."""
+    def test_menu_frame_asserts_menu_open_screen_check(self, tmp_path):
+        """Side-menu white rect (80×100 px = 20.8%, luma 255 = measured real
+        UI white) → a POSITIVE SCREEN CHECK assertion that a menu IS open.
+
+        Session 18: the assertion was previously withheld on ui_open, so a
+        detector false positive silently licensed the model to hallucinate a
+        menu for 4.2 hours. SCREEN CHECK must be ground truth in BOTH
+        directions; pixel-change override guidance stays in feedback.
+        """
         class MenuCapture(FakeCapture):
             def crop_to_viewport(self, frame):
                 self.calls.append("crop_to_viewport")
                 viewport = Image.new("RGB", (240, 160), (80, 120, 80))
-                viewport.paste(Image.new("RGB", (80, 100), (248, 248, 248)), (150, 10))
+                viewport.paste(Image.new("RGB", (80, 100), (255, 255, 255)), (150, 10))
                 return viewport
 
         client = FakeChatClient([VALID_REPLY])
@@ -906,8 +913,9 @@ class TestScreenCheck:
                       scratchpad=pad, run_dir=tmp_path / "run")
         asyncio.run(agent.step(1))
         user = client.seen_messages[0][-1]["content"]
-        assert "MENU OR UI PANEL IS OPEN" in user
-        assert "SCREEN CHECK" not in user
+        assert "SCREEN CHECK: a menu or UI panel IS open" in user
+        assert "no dialogue box and no menu" not in user
+        assert "reflect the menu, not walking" in user
         record = json.loads((tmp_path / "run" / "trace.jsonl").read_text().splitlines()[0])
         assert record["ui_overlay_open"] is True
 
@@ -939,3 +947,244 @@ class TestCheckpointIntegration:
         manifest = json.loads((tmp_path / "run" / "checkpoint.json").read_text())
         assert manifest[0]["step"] == 2
         assert len(manifest) == 1
+
+
+class TestStallEscalationRollback:
+    def test_escalation_presses_loadstate_and_consults(self, tmp_path):
+        """Session 18: 170 consecutive same-goal budget failures, 65 saved
+        checkpoints, zero restores. When escalation_due(), the loop must
+        press loadstate, journal it, trace a world_event, and consult the
+        planner with the stall_escalation trigger — failures reset after."""
+        from core.goals import ESCALATION_FAILURES, PlanOutcome
+        from core.llm import ChatResult
+        from core.llm.schema import planner_fallback
+        from core.runner import CheckpointManager
+
+        class FakePlanner:
+            def __init__(self):
+                self.contexts = []
+
+            def note_observation(self, text):
+                pass
+
+            def plan(self, frame, context, *, completed, step_no):
+                self.contexts.append(context)
+                return PlanOutcome(goal="seeded goal", goal_changed=False,
+                                   budget=40, milestone_note=None,
+                                   chat=ChatResult(planner_fallback(), "", 0, []))
+
+        client = FakeChatClient([VALID_REPLY])
+        inp = FakeInput()
+        pad = Scratchpad(tmp_path / "pad.md")
+        pad.set_goal("seeded goal")
+        lifecycle = GoalLifecycle(budget=1,
+                                  failures_on_goal=ESCALATION_FAILURES - 1)
+        agent = Agent(
+            settings=Settings(), capture=FakeCapture(), input_backend=inp,
+            client=client, scratchpad=pad, run_dir=tmp_path / "run",
+            planner=FakePlanner(), lifecycle=lifecycle,
+            checkpoints=CheckpointManager(tmp_path / "run", tmp_path / "pad.md",
+                                          inp, every=50),
+        )
+        asyncio.run(agent.step(1))
+
+        assert ("hotkey", "loadstate") in inp.executed
+        records = [json.loads(l) for l in
+                   (tmp_path / "run" / "trace.jsonl").read_text().splitlines()]
+        events = [r for r in records if r["type"] == "world_event"]
+        assert any(r["event"] == "stall_rollback" for r in events)
+        planner_recs = [r for r in records if r["type"] == "planner"]
+        assert [r["trigger"] for r in planner_recs] == ["stall_escalation"]
+        assert "ROLLED BACK" in agent.planner.contexts[0]
+        assert lifecycle.failures_on_goal == 0
+        assert "rolled back" in pad.read()
+
+    def test_no_escalation_below_threshold(self, tmp_path):
+        """One failure short → ordinary budget_exhausted consult, no loadstate."""
+        from core.goals import ESCALATION_FAILURES, PlanOutcome
+        from core.llm import ChatResult
+        from core.llm.schema import planner_fallback
+        from core.runner import CheckpointManager
+
+        class FakePlanner:
+            def note_observation(self, text):
+                pass
+
+            def plan(self, frame, context, *, completed, step_no):
+                return PlanOutcome(goal="seeded goal", goal_changed=False,
+                                   budget=40, milestone_note=None,
+                                   chat=ChatResult(planner_fallback(), "", 0, []))
+
+        client = FakeChatClient([VALID_REPLY])
+        inp = FakeInput()
+        pad = Scratchpad(tmp_path / "pad.md")
+        pad.set_goal("seeded goal")
+        lifecycle = GoalLifecycle(budget=1,
+                                  failures_on_goal=ESCALATION_FAILURES - 2)
+        agent = Agent(
+            settings=Settings(), capture=FakeCapture(), input_backend=inp,
+            client=client, scratchpad=pad, run_dir=tmp_path / "run",
+            planner=FakePlanner(), lifecycle=lifecycle,
+            checkpoints=CheckpointManager(tmp_path / "run", tmp_path / "pad.md",
+                                          inp, every=50),
+        )
+        asyncio.run(agent.step(1))
+        assert ("hotkey", "loadstate") not in inp.executed
+        records = [json.loads(l) for l in
+                   (tmp_path / "run" / "trace.jsonl").read_text().splitlines()]
+        planner_recs = [r for r in records if r["type"] == "planner"]
+        assert [r["trigger"] for r in planner_recs] == ["budget_exhausted"]
+
+
+class TestRoomReidentificationIntegration:
+    def test_round_trip_restores_room_one(self, tmp_path):
+        """Session 18: 29 stair transits allocated rooms 2-30 for the same
+        two rooms. A→B→A through the same doors must come back to room 1
+        with its map intact, journaled as a return, not a new area."""
+        world, other = patterned_world(), patterned_world(seed=99)
+        client = FakeChatClient([VALID_REPLY])
+        agent = Agent(
+            settings=Settings(),
+            capture=SequenceCapture([
+                window(world, 5, 5),     # step 1: seeds room 1 fingerprint
+                window(other, 5, 5),     # step 2: suspected transition
+                window(other, 6, 6),     # step 3: confirmed → room 2
+                window(world, 5, 5),     # step 4: suspected again
+                window(world, 5, 5),     # step 5: confirmed → room 1 again
+            ]),
+            input_backend=FakeInput(), client=client,
+            scratchpad=Scratchpad(tmp_path / "pad.md"),
+            run_dir=tmp_path / "run",
+        )
+        asyncio.run(agent.run(max_steps=5))
+        assert agent.world.room_no == 1
+        records = [json.loads(l) for l in
+                   (tmp_path / "run" / "trace.jsonl").read_text().splitlines()]
+        events = [r for r in records if r["type"] == "world_event"]
+        assert [e["room_no"] for e in events] == [2, 1]
+        assert events[0]["revisit"] is False
+        assert events[1]["revisit"] is True
+        pad = agent.scratchpad.read()
+        assert "entered a new area (room 2)" in pad
+        assert "returned to a known area (room 1)" in pad
+        fifth_user = client.seen_messages[4][-1]["content"]
+        assert "map memory for this room was RESTORED" in fifth_user
+
+
+class TestMenuToggleLoopIntegration:
+    def test_start_mashing_consults_planner_mechanically(self, tmp_path):
+        """Session 18: 1,434 START presses, no trigger ever fired — frames
+        kept changing (38%/step) and no dialogue opened. Consecutive
+        START/B-only steps must consult the planner as menu_loop."""
+        from core.goals import MENU_LOOP_REPEATS, PlanOutcome
+        from core.llm import ChatResult
+        from core.llm.schema import planner_fallback
+
+        class FakePlanner:
+            def __init__(self):
+                self.contexts = []
+
+            def note_observation(self, text):
+                pass
+
+            def plan(self, frame, context, *, completed, step_no):
+                self.contexts.append(context)
+                return PlanOutcome(goal="seeded goal", goal_changed=False,
+                                   budget=40, milestone_note=None,
+                                   chat=ChatResult(planner_fallback(), "", 0, []))
+
+        start_reply = json.dumps({
+            "observation": "A menu seems open.",
+            "reasoning": "Toggle it closed.",
+            "scratchpad_update": None,
+            "actions": [{"action": "PRESS_START", "repeat": 1}],
+        })
+        client = FakeChatClient([start_reply])
+        pad = Scratchpad(tmp_path / "pad.md")
+        pad.set_goal("seeded goal")
+        agent = Agent(
+            settings=Settings(), capture=FakeCapture(), input_backend=FakeInput(),
+            client=client, scratchpad=pad, run_dir=tmp_path / "run",
+            planner=FakePlanner(), lifecycle=GoalLifecycle(),
+        )
+        asyncio.run(agent.run(max_steps=MENU_LOOP_REPEATS + 1))
+        records = [json.loads(l) for l in
+                   (tmp_path / "run" / "trace.jsonl").read_text().splitlines()
+                   if json.loads(l)["type"] == "planner"]
+        assert [r["trigger"] for r in records] == ["menu_loop"]
+        assert "START" in agent.planner.contexts[0]
+
+
+class TestFruitlessInteractionIntegration:
+    def test_a_mashing_at_nothing_consults_planner(self, tmp_path):
+        """Session 19: 70+ consecutive PRESS_A steps at an empty tile while
+        hallucinating a dialogue box — invisible to every existing trigger.
+        Matched zero-displacement scrolls + PRESS_A + no box must consult
+        the planner as fruitless_interaction."""
+        from core.goals import FRUITLESS_A_REPEATS, PlanOutcome
+        from core.llm import ChatResult
+        from core.llm.schema import planner_fallback
+
+        class FakePlanner:
+            def __init__(self):
+                self.contexts = []
+
+            def note_observation(self, text):
+                pass
+
+            def plan(self, frame, context, *, completed, step_no):
+                self.contexts.append(context)
+                return PlanOutcome(goal="seeded goal", goal_changed=False,
+                                   budget=40, milestone_note=None,
+                                   chat=ChatResult(planner_fallback(), "", 0, []))
+
+        a_reply = json.dumps({
+            "observation": "A dialogue box is open.",
+            "reasoning": "Press A to advance the text.",
+            "scratchpad_update": None,
+            "actions": [{"action": "PRESS_A", "repeat": 1}],
+        })
+        client = FakeChatClient([a_reply])
+        pad = Scratchpad(tmp_path / "pad.md")
+        pad.set_goal("seeded goal")
+        agent = Agent(
+            settings=Settings(), capture=FakeCapture(), input_backend=FakeInput(),
+            client=client, scratchpad=pad, run_dir=tmp_path / "run",
+            planner=FakePlanner(), lifecycle=GoalLifecycle(),
+        )
+        asyncio.run(agent.run(max_steps=FRUITLESS_A_REPEATS + 2))
+        records = [json.loads(l) for l in
+                   (tmp_path / "run" / "trace.jsonl").read_text().splitlines()
+                   if json.loads(l)["type"] == "planner"]
+        assert [r["trigger"] for r in records] == ["fruitless_interaction"]
+        assert "NO" in agent.planner.contexts[0]
+
+
+class TestUiFramesDontMintTransitions:
+    def test_stale_suspicion_does_not_confirm_across_a_menu(self, tmp_path):
+        """Session 19 step 17: a busy-scene scroll mismatch set the pending
+        flag, the pause menu opened (estimation skipped — but pending
+        SURVIVED and the menu frame became the anchor), and the menu-closed
+        frame then 'confirmed' the stale suspicion. UI frames must clear the
+        pending flag and never become scroll anchors."""
+        world, other = patterned_world(), patterned_world(seed=99)
+        menu = window(other, 5, 5).copy()
+        menu.paste(Image.new("RGB", (80, 100), (255, 255, 255)), (150, 10))
+        client = FakeChatClient([VALID_REPLY])
+        agent = Agent(
+            settings=Settings(),
+            capture=SequenceCapture([
+                window(world, 5, 5),    # step 1: clean
+                window(other, 5, 5),    # step 2: unmatched → suspected
+                menu,                   # step 3: menu open → skip, clear pending
+                window(other, 5, 5),    # step 4: menu closed — must NOT confirm
+            ]),
+            input_backend=FakeInput(), client=client,
+            scratchpad=Scratchpad(tmp_path / "pad.md"),
+            run_dir=tmp_path / "run",
+        )
+        asyncio.run(agent.run(max_steps=4))
+        records = [json.loads(l) for l in
+                   (tmp_path / "run" / "trace.jsonl").read_text().splitlines()]
+        assert [r for r in records if r["type"] == "world_event"] == []
+        assert agent.world.room_no == 1

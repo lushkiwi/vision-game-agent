@@ -685,3 +685,118 @@ class TestPlannerResponse:
         assert result.retries == 1
         assert result.response.next_goal == "You are downstairs"
         assert "neutral" in client.convos[1][-1]["content"]
+
+
+# --------------------------------------------------------------------------
+# Rate-limit / transient-error backoff (cloud backends; Ollama free tier)
+# --------------------------------------------------------------------------
+
+class TestRateLimitRetry:
+    """A hosted backend 429s/503s under load; one agent step must not die for
+    that. chat() retries transient statuses with backoff, honouring
+    Retry-After, and still fails fast on deterministic errors (400, 500)."""
+
+    OK = {"choices": [{"message": {"content": "ok"}}]}
+
+    def make_client(self, handler):
+        config = LLMConfig(api_url="http://test/v1", api_key="sk", model="m")
+        return LLMClient(config, transport=httpx.MockTransport(handler))
+
+    @pytest.fixture
+    def sleeps(self, monkeypatch):
+        import core.llm.client as client_mod
+        recorded = []
+        monkeypatch.setattr(client_mod.time, "sleep",
+                            lambda seconds: recorded.append(seconds))
+        return recorded
+
+    def test_recovers_after_429s(self, sleeps):
+        statuses = iter([429, 429, 200])
+
+        def handler(request):
+            status = next(statuses)
+            if status == 200:
+                return httpx.Response(200, json=self.OK)
+            return httpx.Response(status, text="rate limited")
+
+        client = self.make_client(handler)
+        assert client.chat([{"role": "user", "content": "hi"}]) == "ok"
+        assert len(sleeps) == 2
+        assert sleeps == sorted(sleeps)        # non-decreasing backoff
+
+    def test_retry_after_header_wins(self, sleeps):
+        statuses = iter([429, 200])
+
+        def handler(request):
+            if next(statuses) == 429:
+                return httpx.Response(429, text="slow down",
+                                      headers={"Retry-After": "7"})
+            return httpx.Response(200, json=self.OK)
+
+        client = self.make_client(handler)
+        client.chat([{"role": "user", "content": "hi"}])
+        assert sleeps == [7.0]
+
+    def test_503_is_retried(self, sleeps):
+        statuses = iter([503, 200])
+
+        def handler(request):
+            if next(statuses) == 503:
+                return httpx.Response(503, text="capacity")
+            return httpx.Response(200, json=self.OK)
+
+        client = self.make_client(handler)
+        assert client.chat([{"role": "user", "content": "hi"}]) == "ok"
+        assert len(sleeps) == 1
+
+    def test_exhaustion_raises_llm_error(self, sleeps):
+        def handler(request):
+            return httpx.Response(429, text="rate limited")
+
+        client = self.make_client(handler)
+        with pytest.raises(LLMError, match="429"):
+            client.chat([{"role": "user", "content": "hi"}])
+        from core.llm.client import TRANSIENT_MAX_RETRIES
+        assert len(sleeps) == TRANSIENT_MAX_RETRIES
+
+    def test_400_fails_immediately_without_sleeping(self, sleeps):
+        calls = []
+
+        def handler(request):
+            calls.append(1)
+            return httpx.Response(400, text="bad request")
+
+        client = self.make_client(handler)
+        with pytest.raises(LLMError, match="400"):
+            client.chat([{"role": "user", "content": "hi"}])
+        assert len(calls) == 1
+        assert sleeps == []
+
+
+class TestUiChromeGoalLint:
+    """Session 18: 1,700 steps of menu-named goals ('Close the pause menu',
+    'The pause menu is closed') kept the actor's perception collapsed onto a
+    menu that was not there — UI chrome leaks exactly like role entities.
+    Menus are means, never ends; the loop owns UI state via SCREEN CHECK."""
+
+    def _goal(self, text):
+        return {"situation_summary": "s", "next_goal": text}
+
+    @pytest.mark.parametrize("goal", [
+        "Close the pause menu",
+        "The pause menu is closed",
+        "Navigate back to the main menu",
+        "Advance the dialogue box",
+    ])
+    def test_ui_chrome_goals_rejected(self, goal):
+        with pytest.raises(ValidationError):
+            PlannerResponse.model_validate(self._goal(goal))
+
+    @pytest.mark.parametrize("goal", [
+        "The game is saved",
+        "A starter Pokémon is in your party",
+        "You are standing outside the house",
+    ])
+    def test_world_state_goals_accepted(self, goal):
+        resp = PlannerResponse.model_validate(self._goal(goal))
+        assert resp.next_goal == goal

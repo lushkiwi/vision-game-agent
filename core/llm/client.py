@@ -11,6 +11,7 @@ precedence as the AGENT_* settings loader).
 """
 
 import os
+import time
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -21,6 +22,13 @@ from config.settings import _read_env_file
 
 DEFAULT_API_URL = "http://localhost:8000/v1"
 DEFAULT_TIMEOUT_S = 120.0   # local 12B vision inference is slow; httpx's 5s default would cut it off
+
+# Transient statuses a hosted backend emits under load (Ollama cloud free
+# tier rate-limits an agent loop within minutes). 500 stays fatal: from a
+# local server it is deterministic and retrying would just triple the pain.
+TRANSIENT_STATUSES = frozenset({429, 502, 503})
+TRANSIENT_MAX_RETRIES = 4
+TRANSIENT_BACKOFF_S = (2.0, 4.0, 8.0, 16.0)   # used when no Retry-After header
 
 
 class LLMError(RuntimeError):
@@ -140,10 +148,18 @@ class LLMClient:
         payload.update(gen_kwargs)
         payload.setdefault("temperature", self.config.temperature)
         payload.setdefault("max_tokens", self.config.max_tokens)
-        try:
-            response = self._http.post("/chat/completions", json=payload)
-        except httpx.HTTPError as exc:
-            raise LLMError(f"LLM request failed: {exc}") from exc
+        for attempt in range(TRANSIENT_MAX_RETRIES + 1):
+            try:
+                response = self._http.post("/chat/completions", json=payload)
+            except httpx.HTTPError as exc:
+                raise LLMError(f"LLM request failed: {exc}") from exc
+            if (response.status_code in TRANSIENT_STATUSES
+                    and attempt < TRANSIENT_MAX_RETRIES):
+                retry_after = response.headers.get("Retry-After")
+                time.sleep(float(retry_after) if retry_after
+                           else TRANSIENT_BACKOFF_S[attempt])
+                continue
+            break
         if response.status_code != 200:
             raise LLMError(
                 f"LLM server returned {response.status_code}: {response.text[:500]}"

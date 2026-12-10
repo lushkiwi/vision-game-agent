@@ -25,7 +25,7 @@ from core.capture import (VOID_FADE_MAX_CELLS, create_capture, detect_text_box,
                           frame_change_ratio)
 from core.goals import GoalLifecycle, Planner, PlanTrigger
 from core.runner import CheckpointManager, FrozenFrameWatchdog, restore, supervised_run
-from core.input import AgentAction, create_input
+from core.input import AgentAction, InputError, create_input
 from core.llm import ChatResult, LLMClient, LLMConfig, chat_with_retry, fallback_response
 from core.llm.parse import MAX_ATTEMPTS
 from core.memory import Scratchpad, WorldTracker
@@ -76,6 +76,17 @@ SCREEN_CHECK_LINE = (
     "SCREEN CHECK: no dialogue box and no menu is open on this screen. "
     "If you believe you see a menu or dialogue, it is NOT real — trust "
     "this check."
+)
+
+# Session 18: with the assertion only emitted in the ABSENT direction, a
+# detector false positive silently removed the guardrail and the model
+# hallucinated a pause menu onto clean overworld frames for 4.2 hours.
+# SCREEN CHECK is ground truth in both directions.
+UI_OPEN_CHECK_LINE = (
+    "SCREEN CHECK: a menu or UI panel IS open on this screen — movement is "
+    "locked while it is up. Navigate it with the d-pad; PRESS_A selects, "
+    "PRESS_B backs out of a submenu, and PRESS_START or the EXIT entry "
+    "closes the pause menu."
 )
 
 # Session 15: 100 steps "outdoors on a grassy path" while standing in the
@@ -249,7 +260,7 @@ class Agent:
             scroll = estimate_scroll(self._last_viewport, viewport)
             if not scroll.matched:
                 if self._transition_pending or self._last_was_fade:
-                    self.world.enter_new_room()
+                    self.world.enter_new_room(viewport)
                     room_changed = True
                     self._transition_pending = False
                 else:
@@ -266,6 +277,19 @@ class Agent:
                                   for c in self._last_actions),
                     moved=room_changed or bool(scroll.dx_tiles or scroll.dy_tiles),
                 )
+        elif box_open or ui_open:
+            # A UI frame makes a pending suspicion unverifiable — and stale
+            # pending flags confirm on unrelated mismatches (session 19 step
+            # 17: busy-scene mismatch → menu opened → menu-closed frame
+            # "confirmed" a fake room). A real warp re-suspects on clean
+            # frames and still confirms by the two-frame rule.
+            self._transition_pending = False
+
+        # Room fingerprinting: the session-start room has no entry frame, so
+        # the first clean frame seeds it (rooms entered later are
+        # fingerprinted inside enter_new_room). No-op once seeded.
+        if not box_open and not ui_open and not fade_frame:
+            self.world.seed_fingerprint(viewport)
 
         # Void pre-marking (mechanical, not prompt — the prompt rule about
         # black areas exists and the model ignores it): out-of-bounds tiles
@@ -301,15 +325,22 @@ class Agent:
                 )
         elif ui_open:
             feedback = (
-                "A MENU OR UI PANEL IS OPEN on screen — navigate it with the "
-                "d-pad; PRESS_A selects, PRESS_B backs out. Movement is locked "
-                "while it is up."
+                "Ignore any pixel-change numbers this turn; they reflect "
+                "the menu, not walking."
             )
         elif frame_change is not None and self._last_box_open:
             feedback = (
                 "The dialogue box closed. The screen change since last turn "
                 "reflects the box closing, not movement — re-assess the "
                 "frame fresh."
+            )
+        elif room_changed and self.world.last_entry_was_revisit:
+            feedback = (
+                "THE SCENE CHANGED COMPLETELY since your last actions — you "
+                f"re-entered a room you already know (room "
+                f"{self.world.room_no}). The map memory for this room was "
+                "RESTORED: its walls, walked tiles, and examined objects "
+                "are still valid."
             )
         elif room_changed:
             feedback = (
@@ -347,13 +378,29 @@ class Agent:
             )
             feedback = f"{feedback} {no_effect}" if feedback else no_effect
 
+        # Fruitless-A streak (session 19: 70+ A-presses at an empty plaza
+        # tile, the model hallucinating a dialogue every step — the no_effect
+        # assertion above was in the prompt each turn and ignored each turn;
+        # this feeds the mechanical trigger that cannot be ignored).
+        if self.lifecycle is not None:
+            if box_open:
+                self.lifecycle.note_fruitless_a(fruitless=False)
+            elif scroll is not None and scroll.matched:
+                self.lifecycle.note_fruitless_a(fruitless=(
+                    scroll.dx_tiles == 0 and scroll.dy_tiles == 0
+                    and any(c.action is AgentAction.PRESS_A
+                            for c in self._last_actions)))
+
         if room_changed:
+            revisit = self.world.last_entry_was_revisit
             self.scratchpad.append_milestone(
+                f"step {step_no}: returned to a known area "
+                f"(room {self.world.room_no})" if revisit else
                 f"step {step_no}: entered a new area (room {self.world.room_no})")
             self._write_trace({
                 "type": "world_event", "event": "room_change",
-                "room_no": self.world.room_no, "step": step_no,
-                "ts": self._now_iso(),
+                "room_no": self.world.room_no, "revisit": revisit,
+                "step": step_no, "ts": self._now_iso(),
             })
 
         # Perception-anchoring: when neither box nor UI is open, assert absence
@@ -364,6 +411,8 @@ class Agent:
             screen_check = SCREEN_CHECK_LINE
             if len(void_cells) >= INDOOR_VOID_MIN_CELLS:
                 screen_check += "\n" + INDOOR_CHECK_LINE
+        elif ui_open and not box_open:
+            screen_check = UI_OPEN_CHECK_LINE
 
         # prompt → infer (asyncio purely for timeout/cancellation, §8 note 4)
         messages, images = build_prompt(
@@ -395,6 +444,16 @@ class Agent:
         for command in result.response.actions:
             self.input.execute(command.action, command.repeat)
 
+        # Menu-toggle proprioception (session 18: 1,434 START presses): a
+        # step whose actions are ONLY START/B with no dialogue open feeds
+        # the menu-loop streak; anything else resets it.
+        if self.lifecycle is not None:
+            self.lifecycle.note_menu_action(toggle_only=(
+                not box_open and bool(result.response.actions)
+                and all(c.action in (AgentAction.PRESS_START,
+                                     AgentAction.PRESS_B)
+                        for c in result.response.actions)))
+
         summary = ", ".join(
             f"{c.action.value} x{c.repeat}" for c in result.response.actions
         )
@@ -403,8 +462,10 @@ class Agent:
             f"step {step_no}: {summary}" + (f" — {observation}" if observation else "")
         )
         # keep the anchor across a fade or a suspected (held) transition so the
-        # next real frame is compared to the pre-event frame, not the ambiguous one
-        if not fade_frame and not suspected:
+        # next real frame is compared to the pre-event frame, not the ambiguous
+        # one; UI/box frames never become anchors either (session 19: a menu
+        # frame as anchor made the menu-closed frame read as a scene change)
+        if not fade_frame and not suspected and not box_open and not ui_open:
             self._last_viewport = viewport
         self._last_was_fade = fade_frame
         self._last_summary = summary
@@ -452,6 +513,11 @@ class Agent:
             if trigger is None and room_changed:
                 trigger = self.lifecycle.note_world_event()
             if trigger is not None:
+                if (trigger is not PlanTrigger.GOAL_COMPLETE
+                        and self.checkpoints is not None
+                        and self.lifecycle.escalation_due()):
+                    trigger = PlanTrigger.STALL_ESCALATION
+                    self._stall_rollback(step_no)
                 await self._run_planner(trigger, grid, step_no)
         if self.checkpoints is not None:
             # a planner timeout leaves the trigger set — checkpointing on it is
@@ -478,6 +544,29 @@ class Agent:
                       and scroll.dy_tiles * direction[1] >= 0)
         if walked < expected and along_axis:
             self.world.mark_wall(*direction)
+
+    def _stall_rollback(self, step_no: int) -> None:
+        """Mechanical escape hatch (session 18: 170 consecutive same-goal
+        budget failures, 65 saved checkpoints, zero restores). When the same
+        goal keeps failing, the agent's belief about the world is wrong in a
+        way more consulting cannot fix — reload the last emulator save state
+        and let the planner re-orient from pixels. The scratchpad is NOT
+        restored: the memory of what was tried is the valuable part."""
+        try:
+            self.input.press_hotkey("loadstate")
+        except (InputError, NotImplementedError) as exc:
+            # same policy as a failed checkpoint press: log and carry on —
+            # the STALL_ESCALATION consult still happens
+            print(f"[escalation] loadstate failed at step {step_no}: {exc}")
+        self.scratchpad.append_milestone(
+            f"step {step_no}: goal stalled repeatedly — rolled back to the "
+            "last checkpoint save state")
+        self._write_trace({
+            "type": "world_event", "event": "stall_rollback",
+            "room_no": self.world.room_no, "step": step_no,
+            "ts": self._now_iso(),
+        })
+        self.lifecycle.note_escalated()
 
     async def _run_planner(self, trigger: PlanTrigger, frame, step_no: int) -> None:
         """One planning event: consult, apply, journal, trace (spec §2.1)."""

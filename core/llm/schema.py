@@ -60,6 +60,14 @@ ROLE_ENTITY_RE = re.compile(
     r"\b(?:professor|prof|oak|rival|mom|mother|dad|nurse|gym\s+leader)\b",
     re.IGNORECASE,
 )
+# Session 18: 1,700 steps of menu-named goals ("Close the pause menu", "The
+# pause menu is closed") kept the actor's perception collapsed onto a menu
+# that was not on screen — UI chrome leaks exactly like role entities.
+# Menus are means, never ends; the loop owns UI state via SCREEN CHECK.
+UI_CHROME_RE = re.compile(
+    r"\b(?:menus?|pause|submenus?|dialogue|dialog|text\s+box)\b",
+    re.IGNORECASE,
+)
 
 
 class PlannerResponse(BaseModel):
@@ -85,6 +93,14 @@ class PlannerResponse(BaseModel):
                 "(professor, rival, Mom) — people-words collapse the actor's "
                 "perception into its priors; state the neutral, verifiable "
                 "END-STATE instead, e.g. 'A starter Pokémon is in your party'"
+            )
+        if UI_CHROME_RE.search(value):
+            raise ValueError(
+                "next_goal must not reference menus, dialogues, or other UI "
+                "chrome — the loop handles open menus mechanically, and "
+                "menu-words collapse the actor's perception onto a menu "
+                "whether or not one is on screen; state the WORLD end-state "
+                "instead, e.g. 'The game is saved' or 'You are outdoors'"
             )
         return value
 

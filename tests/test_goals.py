@@ -357,3 +357,196 @@ class TestSummarizeTrace:
         summary = summarize_trace(path)
         assert summary["total_steps"] == 2
         assert summary["goals_attempted"] == 0
+
+
+class TestStallEscalationRestore:
+    """Session 18 (2026-06-11): 170 consecutive budget_exhausted consults on
+    the same goal over 4.2 hours — advisory escalation context alone cannot
+    break a perception-poisoned loop. After ESCALATION_FAILURES consecutive
+    failures the LOOP must act mechanically (checkpoint rollback)."""
+
+    @staticmethod
+    def _fail_budgets(lc, n):
+        for _ in range(n):
+            lc.begin_goal(BUDGET_MIN, same_goal=True)
+            trigger = None
+            while trigger is None:
+                trigger = lc.after_step("in_progress")
+            assert trigger is PlanTrigger.BUDGET_EXHAUSTED
+
+    def test_escalation_due_after_threshold_failures(self):
+        from core.goals import ESCALATION_FAILURES
+        lc = GoalLifecycle()
+        self._fail_budgets(lc, ESCALATION_FAILURES)
+        assert lc.escalation_due() is True
+
+    def test_not_due_below_threshold(self):
+        from core.goals import ESCALATION_FAILURES
+        lc = GoalLifecycle()
+        self._fail_budgets(lc, ESCALATION_FAILURES - 1)
+        assert lc.escalation_due() is False
+
+    def test_new_goal_resets_the_tally(self):
+        from core.goals import ESCALATION_FAILURES
+        lc = GoalLifecycle()
+        self._fail_budgets(lc, ESCALATION_FAILURES - 1)
+        lc.begin_goal(BUDGET_MIN, same_goal=False)
+        trigger = None
+        while trigger is None:
+            trigger = lc.after_step("in_progress")
+        assert lc.escalation_due() is False
+
+    def test_note_escalated_resets(self):
+        from core.goals import ESCALATION_FAILURES
+        lc = GoalLifecycle()
+        self._fail_budgets(lc, ESCALATION_FAILURES)
+        lc.note_escalated()
+        assert lc.escalation_due() is False
+
+    def test_stall_escalation_context_states_the_rollback(self):
+        lc = GoalLifecycle()
+        context = lc.trigger_context(PlanTrigger.STALL_ESCALATION)
+        assert "ROLLED BACK" in context
+        assert "checkpoint" in context.lower()
+
+
+class TestMenuToggleLoop:
+    """Session 18: 1,434 START presses alternating with B for 4.2 hours —
+    interaction_loop only watches A-presses on one tile, the frozen-frame
+    watchdog saw 38% of pixels change every step, and nothing else counted.
+    Consecutive steps whose actions are ONLY START/B presses (no open
+    dialogue) are the same pathology one menu deeper."""
+
+    @staticmethod
+    def _toggle(lc, n):
+        trigger = None
+        for _ in range(n):
+            lc.note_menu_action(toggle_only=True)
+            trigger = lc.after_step("in_progress")
+            if trigger is not None:
+                return trigger
+        return trigger
+
+    def test_trigger_after_consecutive_toggle_steps(self):
+        from core.goals import MENU_LOOP_REPEATS
+        lc = GoalLifecycle()
+        trigger = self._toggle(lc, MENU_LOOP_REPEATS)
+        assert trigger is PlanTrigger.MENU_LOOP
+        assert lc.failures_on_goal == 1
+        assert lc.menu_toggle_streak == 0      # reset after firing
+
+    def test_non_toggle_step_resets_the_streak(self):
+        from core.goals import MENU_LOOP_REPEATS
+        lc = GoalLifecycle()
+        self._toggle(lc, MENU_LOOP_REPEATS - 1)
+        lc.note_menu_action(toggle_only=False)
+        trigger = self._toggle(lc, MENU_LOOP_REPEATS - 1)
+        assert trigger is None
+
+    def test_begin_goal_resets_streak(self):
+        from core.goals import MENU_LOOP_REPEATS
+        lc = GoalLifecycle()
+        self._toggle(lc, MENU_LOOP_REPEATS - 1)
+        lc.begin_goal(40, same_goal=False)
+        trigger = self._toggle(lc, MENU_LOOP_REPEATS - 1)
+        assert trigger is None
+
+    def test_menu_loop_context_states_the_fact(self):
+        lc = GoalLifecycle()
+        context = lc.trigger_context(PlanTrigger.MENU_LOOP)
+        assert "START" in context
+        assert "menu" in context.lower()
+
+
+class TestFruitlessInteractionLoop:
+    """Session 19 (2026-06-11): 70+ consecutive PRESS_A steps at an empty
+    plaza tile, the model hallucinating a dialogue box onto a clean outdoor
+    frame every step. interaction_loop needs a dialogue to OPEN, movement-
+    stuck needs MOVE attempts, menu-loop watches START/B — pure A-at-nothing
+    was invisible to all three. The no-effect assertion text was in the
+    prompt each turn and the model contradicted it each turn."""
+
+    @staticmethod
+    def _mash_a(lc, n):
+        trigger = None
+        for _ in range(n):
+            lc.note_fruitless_a(fruitless=True)
+            trigger = lc.after_step("in_progress")
+            if trigger is not None:
+                return trigger
+        return trigger
+
+    def test_trigger_after_consecutive_fruitless_presses(self):
+        from core.goals import FRUITLESS_A_REPEATS
+        lc = GoalLifecycle()
+        trigger = self._mash_a(lc, FRUITLESS_A_REPEATS)
+        assert trigger is PlanTrigger.FRUITLESS_INTERACTION
+        assert lc.failures_on_goal == 1
+        assert lc.fruitless_a_streak == 0
+
+    def test_effective_press_resets_streak(self):
+        from core.goals import FRUITLESS_A_REPEATS
+        lc = GoalLifecycle()
+        self._mash_a(lc, FRUITLESS_A_REPEATS - 1)
+        lc.note_fruitless_a(fruitless=False)     # a box opened / we moved
+        trigger = self._mash_a(lc, FRUITLESS_A_REPEATS - 1)
+        assert trigger is None
+
+    def test_begin_goal_resets_streak(self):
+        from core.goals import FRUITLESS_A_REPEATS
+        lc = GoalLifecycle()
+        self._mash_a(lc, FRUITLESS_A_REPEATS - 1)
+        lc.begin_goal(40, same_goal=False)
+        trigger = self._mash_a(lc, FRUITLESS_A_REPEATS - 1)
+        assert trigger is None
+
+    def test_context_states_nothing_is_there(self):
+        lc = GoalLifecycle()
+        context = lc.trigger_context(PlanTrigger.FRUITLESS_INTERACTION)
+        assert "A" in context
+        assert "no dialogue" in context.lower() or "nothing" in context.lower()
+
+
+class TestEscalationSurvivesRephrasing:
+    """Session 19: the planner rephrased the goal every ~5 failed budgets
+    ('A starter…' → 'Exit the current room' → 'You are standing in an empty
+    room'), and every rephrase reset failures_on_goal — the rollback could
+    never arm. Failure consults must ALSO count across goal changes; only
+    actual progress (goal completion) or the escalation itself resets them."""
+
+    @staticmethod
+    def _burn_budget(lc):
+        trigger = None
+        while trigger is None:
+            trigger = lc.after_step("in_progress")
+        return trigger
+
+    def test_streak_survives_goal_changes(self):
+        from core.goals import ESCALATION_CONSULTS
+        lc = GoalLifecycle()
+        for _ in range(ESCALATION_CONSULTS):
+            assert lc.escalation_due() is False
+            lc.begin_goal(BUDGET_MIN, same_goal=False)   # rephrased every time
+            assert self._burn_budget(lc) is PlanTrigger.BUDGET_EXHAUSTED
+        assert lc.escalation_due() is True
+
+    def test_goal_completion_resets_the_streak(self):
+        from core.goals import ESCALATION_CONSULTS
+        lc = GoalLifecycle()
+        for _ in range(ESCALATION_CONSULTS - 1):
+            lc.begin_goal(BUDGET_MIN, same_goal=False)
+            self._burn_budget(lc)
+        lc.begin_goal(BUDGET_MIN, same_goal=False)
+        assert lc.after_step("complete") is PlanTrigger.GOAL_COMPLETE
+        lc.begin_goal(BUDGET_MIN, same_goal=False)
+        self._burn_budget(lc)
+        assert lc.escalation_due() is False
+
+    def test_note_escalated_resets_the_streak(self):
+        from core.goals import ESCALATION_CONSULTS
+        lc = GoalLifecycle()
+        for _ in range(ESCALATION_CONSULTS):
+            lc.begin_goal(BUDGET_MIN, same_goal=False)
+            self._burn_budget(lc)
+        lc.note_escalated()
+        assert lc.escalation_due() is False

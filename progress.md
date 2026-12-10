@@ -324,8 +324,78 @@ TDD-first per `docs/superpowers/plans/2026-06-10-benchmark-hardening.md`; **336 
       false transition at 47% residual downstairs); warp oscillation (5 transitions in 17 steps —
       the just-arrived-through warp tile should be marked on the fresh room map); door-mat warp
       entry remains the navigation wall (as in sessions 1-9, one room further along).
-- [ ] Next: longer-budget run; battle/naming-screen frame calibration via `calibrate_detectors.py`
-      before the first overnight run.
+- [x] **Session 18 (2026-06-11): FIRST OVERNIGHT RUN — 3,260 steps, 8h00m, zero crashes.**
+      `runs/agent_20260611_011017`. Chassis fully validated: latency flat p50 7.2s/p99 11.4s across
+      all 8 hours, 2 parse retries total, 65 checkpoints, no relaunches. **EXITED THE HOUSE into
+      Pallet Town at step 1555** (project first). Two dominant failure modes ate the run:
+      - Steps 1-1555 (~3.8h): bedroom↔downstairs bounce — every stair transit allocated a fresh
+        room number (rooms 2-30 for the same two rooms), wiping MAP MEMORY each time.
+      - Steps 1556-3260 (~4.2h, 52% of run): START-toggle menu loop. `detect_ui_overlay` fired on
+        EVERY outdoor frame (house siding = 5x3 white-cell block at the old luma-220 gate; 36.6%
+        frame white vs 10% gate — calibration corpus was indoor-only). The withheld SCREEN CHECK
+        absence assertion licensed the 12B to hallucinate a pause menu onto clean overworld frames;
+        each START press then really opened/closed one (fc≈0.38 every frame defeated the frozen-
+        frame watchdog; interaction_loop only watched A-presses). 1,434 START presses; the planner
+        re-issued menu-named goals through 170 consecutive budget_exhausted consults; 65 checkpoints
+        saved, zero restored.
+- [x] **Milestone 13 (2026-06-11): session-18 fixes + Ollama cloud backend. 407 tests green
+      (was 340).**
+      - **Cloud model**: `.env` now points at Ollama cloud (`https://ollama.com/v1`,
+        `gemma4:31b`, `image_url_b64` — zero client code needed). Live-verified: 3.9-4.1s/step
+        (vs 7.2s local 12B), parses through §4.3, and reads the session-18 trap frame correctly
+        ("no menu or dialogue box is open"). `LLMClient.chat` now retries transient 429/502/503
+        with backoff (honours Retry-After; 500 stays fatal) — free tiers rate-limit agent loops.
+      - **`detect_ui_overlay` recalibrated on session-18 frames**: `UI_WHITE_LUMA` 220→250. Real
+        mGBA menu/dialogue interiors are luma 255; Pallet siding tops out ≤251. Sweep: outdoor
+        false positives 38/38→0/38, dialogue 40/40, menus 2/2, clean indoor 0/54.
+      - **SCREEN CHECK is now symmetric** (`UI_OPEN_CHECK_LINE`): when the detector fires, the
+        prompt asserts a menu IS open (navigation guidance included) instead of silently dropping
+        the absence guardrail; prompt rule 4 covers both directions.
+      - **Room re-identification** (`WorldTracker`): rooms fingerprinted by entry-frame per-cell
+        mean luma (`ROOM_MATCH_MAX_DIFF=2.0`; measured: same-door re-entries ≤0.1, different rooms
+        ≥4.8). Same-door re-entry restores the room's map (visited/walls/examined) with the player
+        on its entry tile; different-door entries get fresh numbers (bounded by doors, not
+        transits). Replaying the 29 session-18 transitions: 29 rooms → 16, the stair-bounce rooms
+        re-identified up to 6x. Journaled as "returned to a known area"; trace gains `revisit`.
+      - **Menu-toggle loop trigger** (`MENU_LOOP_REPEATS=8`): consecutive START/B-only steps with
+        no dialogue → `PlanTrigger.MENU_LOOP` consult.
+      - **Stall escalation → checkpoint rollback** (`ESCALATION_FAILURES=6`): the same goal failing
+        6 consecutive budgets presses loadstate, journals the rollback, traces a `stall_rollback`
+        world_event, and consults with `STALL_ESCALATION` ("the emulator was ROLLED BACK…").
+        Would have capped the 4.2h loop at ~15 min.
+      - **Goal lint extended** (`UI_CHROME_RE`): menu/dialogue/pause words rejected in `next_goal`
+        (the planner's "Close the pause menu" goals fed the hallucination); scratchpad Notes
+        dedupe exact repeats.
+- [x] **Session 19 part 1 (2026-06-11 evening, local OptiQ-4bit, ~240 steps): stopped + fixed.**
+      Battery save now starts OUTDOORS (S18's agent really did save in-game). Crossed Pallet Town
+      to the Route 1 banner in 51 steps, then orbited the plaza and finally soft-locked 70+ steps
+      pressing A at an empty tile while hallucinating "Indoor room … a dialogue text box is open"
+      — contradicting the SCREEN CHECK absence assertion verbatim every single step. Three new
+      mechanical gaps found, three fixed TDD (suite 407→416):
+      - **Fruitless-A streak** (`FRUITLESS_A_REPEATS=5` → `PlanTrigger.FRUITLESS_INTERACTION`):
+        matched zero-displacement scroll + PRESS_A + no box opening. The pathology was invisible
+        to interaction_loop (needs a box to OPEN), movement_stuck (needs MOVEs), menu_loop (START/B).
+      - **Escalation starvation** (`ESCALATION_CONSULTS=10`): the planner rephrased the goal every
+        ~5 failures ("starter" → "Exit the current room" → "You are standing in an empty room" —
+        the last one absorbed the actor's indoor hallucination), resetting failures_on_goal each
+        time; the rollback could never arm. Failure consults now ALSO count across goal changes;
+        only goal completion (or the escalation itself) resets that streak.
+      - **UI frames minted fake transitions** (S19 step 17): a busy-scene scroll mismatch set the
+        pending flag, the menu opened (estimation skipped, pending SURVIVED, the menu frame became
+        the anchor), and the menu-closed frame "confirmed" a fake room. UI/box frames now clear
+        `_transition_pending` and never become scroll anchors.
+- [ ] **Deferred (diagnosed, not fixed): held-anchor self-confirmation in repeat-texture corridors**
+      (S19 steps 63-64): a misread WALK (3-tile move through the tree corridor, best alignment
+      residual 0.54 > 0.20 gate) sets pending; the HELD anchor guarantees the next comparison
+      mismatches identically (same displacement still present) → fake room confirmed. NOTE for the
+      implementer: comparing the confirm frame against the INTERMEDIATE frame does NOT discriminate
+      — a real warp's destination frames also match each other (see
+      test_scene_change_writes_world_event_and_milestone: f2→f3 match (1,1) is a REAL warp). The
+      discriminator must use the commanded MOVE batch: suspected mismatch whose best-alignment
+      displacement ≈ the commanded displacement (±1 for held-key buffering) is a walk, not a warp.
+- [ ] Next: S19 part 2 relaunch (fix stack live); overnight re-run on gemma4:31b cloud; A/B vs
+      local OptiQ-4bit on the BENCHMARK.md rubric; verify loadstate drift (now load-bearing for
+      stall escalation); door-mat warp entry navigation.
 
 ## Phase 4 — Other Platforms (baselines stubbed — Milestone 11)
 - [x] Windows backend stubs + §3.1 factory routing + ABC contract tests (Milestone 11)
