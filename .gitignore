@@ -1,9 +1,39 @@
+# Python / tooling
 .venv/
+venv/
 __pycache__/
 *.pyc
 .pytest_cache/
+.coverage
+htmlcov/
+
+# Secrets and machine-local config
 .env
+.env.*
+!.env.example
+.claude/
+
+# Agent output (traces, per-step screenshots, checkpoints) and scratchpads
 runs/
 scratchpad.md
+*_scratchpad.md
+
+# Game files: never commit ROMs, BIOS, battery saves or save states.
+# Bring your own legally obtained copy.
+*.gba
+*.gb
+*.gbc
+*.zip
+*.7z
+*.bin
+*.sav
+*.srm
+*.ss[0-9]
+*.state
+*.st[0-9]
+*.mgbacheat
+
+# OS / editors
 .DS_Store
-.coverage
+.idea/
+.vscode/

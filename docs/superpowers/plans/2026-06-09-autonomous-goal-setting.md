@@ -25,7 +25,7 @@ The project is not yet a repository; this plan commits per task. **`.env` holds 
 - [ ] **Step 1: Init and ignore**
 
 ```bash
-cd /Users/shikharjoshi/Developer/pokemon_fun/vision-game-agent
+cd vision-game-agent
 git init
 ```
 
@@ -2797,7 +2797,7 @@ Watch for: cold-open goal chosen by the planner; `goal_status` transitions; a pl
 - [ ] **Step 3: First overnight run**
 
 ```bash
-echo "AGENT_ROM_PATH=$HOME/Downloads/<firered rom file>" >> .env
+echo "AGENT_ROM_PATH=/path/to/your/firered.gba" >> .env
 .venv/bin/python agent.py --max-wallclock 8 --scratchpad runs/overnight1_scratchpad.md
 # next morning:
 .venv/bin/python scripts/report_run.py runs/agent_<ts>
